@@ -72,12 +72,16 @@ MAX_TEXT_QUEUE = 400  # 文本/系统消息可靠队列上限, 防异常客户�
 JOIN_FAIL_LIMIT, JOIN_FAIL_WINDOW = 10, 60.0
 
 # ---------- 音频帧约定 ----------
-# PCM: 8kHz / 16bit / 单声道 / 小端。JSON 帧用 base64 放在 data 字段。
-# 二进制帧(双格式兼容, 旧客户端继续用 JSON):
-#   客户端 -> 服务端: [0xA1][seq:2B 大端][pcm...]
-#   服务端 -> 客户端: [0xA1][from:4B 大端][seq:2B 大端][pcm...]
-# seq 每连接独立计数; ts 是发送端本地时钟, 服务端不解释, 接收端仅用于抖动估计。
+# 两种编码同房共存、互不互通(服务端不转码), 按接收端能力分发:
+#   PCM : 8kHz / 16bit / 单声道 / 小端, 魔数 0xA1(旧客户端/网页端)
+#   Opus: 48kHz / 20ms 帧 / 约 32kbps, 魔数 0xA2(新版桌面客户端, cap.opus)
+# 二进制帧:
+#   客户端 -> 服务端: [魔数][seq:2B 大端][payload...]
+#   服务端 -> 客户端: [魔数][from:4B 大端][seq:2B 大端][payload...]
+# JSON 帧(base64 PCM)为最旧客户端保留。seq 每连接独立计数。
 BIN_MAGIC = 0xA1
+BIN_MAGIC_OPUS = 0xA2
+OPUS_FRAME_MS = 20.0  # Opus 固定 20ms 帧, 限流/队列按此计费(不能按字节估算)
 BIN_C2S_HEAD = 3
 BIN_S2C_HEAD = 7
 SR_HZ = 8000
@@ -85,7 +89,7 @@ BYTES_PER_SAMPLE = 2
 
 # ---------- 房间与连接管理 ----------
 rooms = {}          # room -> set(websocket)
-clients = {}        # websocket -> {"id", "nickname", "room", "bin"}
+clients = {}        # websocket -> {"id", "nickname", "room", "bin", "opus"}
 voice_members = {}  # room -> set(websocket), 正在语音通话的成员
 send_state = {}     # websocket -> 单一发送者状态(队列 + task)
 _ids = itertools.count(1)  # 连接唯一编号(语音信令寻址用)
@@ -249,20 +253,24 @@ def audio_ms(raw_len):
     return raw_len / BYTES_PER_SAMPLE / SR_HZ * 1000.0
 
 
-def relay_audio(room, sender_ws, sender_id, pcm, seq=0):
-    """按每个接收端的能力分别下发: 支持二进制的收二进制帧, 旧客户端收 JSON。
+def relay_audio(room, sender_ws, sender_id, payload, seq=0, codec="pcm"):
+    """按编码分发: Opus 帧只发给声明 cap.opus 的接收端, PCM 帧只发给其余
+    接收端(支持二进制的收二进制帧, 旧客户端收 JSON), 服务端不做转码。
     只入队不 await, 慢接收端只丢自己的最旧帧, 不影响其他人。"""
-    ms = audio_ms(len(pcm))
+    ms = OPUS_FRAME_MS if codec == "opus" else audio_ms(len(payload))
+    magic = BIN_MAGIC_OPUS if codec == "opus" else BIN_MAGIC
     b64 = None
     for p in voice_members.get(room, ()):
         if p is sender_ws or p not in clients or p.closed:
             continue
+        if bool(clients[p].get("opus")) != (codec == "opus"):
+            continue  # 编码不同, 互不互通
         if clients[p].get("bin"):
-            enqueue(p, struct.pack(">BIH", BIN_MAGIC, sender_id, seq & 0xFFFF) + pcm,
+            enqueue(p, struct.pack(">BIH", magic, sender_id, seq & 0xFFFF) + payload,
                     is_bytes=True, ms=ms)
         else:
             if b64 is None:
-                b64 = base64.b64encode(pcm).decode("ascii")
+                b64 = base64.b64encode(payload).decode("ascii")
             enqueue(p, json.dumps({"type": "audio", "from": sender_id,
                                    "seq": seq, "data": b64},
                                   ensure_ascii=False), ms=ms)
@@ -298,17 +306,21 @@ async def ws_handler(request):
                 if not nickname or ws not in voice_members.get(room, set()):
                     continue
                 raw = msg.data
-                if len(raw) < BIN_C2S_HEAD + 2 or raw[0] != BIN_MAGIC:
+                if len(raw) < BIN_C2S_HEAD + 1 or raw[0] not in (BIN_MAGIC, BIN_MAGIC_OPUS):
                     continue
-                pcm = raw[BIN_C2S_HEAD:]
-                if not pcm or len(pcm) > MAX_AUDIO_RAW_LEN or len(pcm) % 2:
+                codec = "opus" if raw[0] == BIN_MAGIC_OPUS else "pcm"
+                payload = raw[BIN_C2S_HEAD:]
+                if not payload or len(payload) > MAX_AUDIO_RAW_LEN:
                     continue
-                ms = audio_ms(len(pcm))
+                if codec == "pcm" and len(payload) % 2:
+                    continue
+                # Opus 固定 20ms 帧按时长计费; PCM 按字节换算时长
+                ms = OPUS_FRAME_MS if codec == "opus" else audio_ms(len(payload))
                 if not (audio_ms_bucket.allow(ms)
-                        and audio_bytes_bucket.allow(len(pcm))):
+                        and audio_bytes_bucket.allow(len(payload))):
                     continue
                 seq = struct.unpack_from(">H", raw, 1)[0]
-                relay_audio(room, ws, clients[ws]["id"], pcm, seq)
+                relay_audio(room, ws, clients[ws]["id"], payload, seq, codec)
                 continue
             if msg.type != WSMsgType.TEXT:
                 continue
@@ -344,11 +356,13 @@ async def ws_handler(request):
                 # 未声明(旧客户端)一律走 JSON/base64, 长期兼容。
                 cap = data.get("cap")
                 supports_bin = bool(isinstance(cap, dict) and cap.get("bin"))
+                supports_opus = bool(isinstance(cap, dict) and cap.get("opus"))
                 clients[ws] = {"id": next(_ids), "nickname": nickname,
-                               "room": room, "bin": supports_bin}
+                               "room": room, "bin": supports_bin,
+                               "opus": supports_opus}
                 rooms.setdefault(room, set()).add(ws)
                 reply({"type": "welcome", "id": clients[ws]["id"],
-                       "bin": supports_bin})
+                       "bin": supports_bin, "opus": supports_opus})
                 broadcast(room, {
                     "type": "system",
                     "content": f"{nickname} 加入了房间",
@@ -356,7 +370,8 @@ async def ws_handler(request):
                 }, exclude=ws)
                 push_users(room)
                 print(f"[加入] {nickname} -> 房间「{room}」"
-                      f"{' [bin]' if supports_bin else ''}", flush=True)
+                      f"{' [opus]' if supports_opus else ' [bin]' if supports_bin else ''}",
+                      flush=True)
 
             elif mtype == "chat" and nickname:
                 content = data.get("content")

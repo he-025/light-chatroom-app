@@ -1,7 +1,7 @@
 // 轻量多人聊天室 · 原生极轻量客户端 (C++ / Win32)
 // 无 Python / Tk / OpenSSL / PortAudio 运行时: WinHTTP(WebSocket+TLS) + WinMM + BCrypt + GDI
-// 与现有服务端协议完全兼容: JSON WebSocket(/ws), 8kHz/16bit/单声道 PCM
-// (能力协商后走 [0xA1][seq][PCM] 二进制帧, 否则 base64/JSON 帧),
+// 协议: JSON WebSocket(/ws); 语音为 48kHz Opus(20ms 帧, 约 32kbps, FEC+DTX),
+// 二进制帧 [0xA2][seq][opus包], 能力协商 cap.opus; 与旧 PCM 客户端同房互不互通。
 // /update/* 在线更新(清单 + SHA-256 校验 + 替换重启)。
 
 #define _WIN32_WINNT 0x0A00
@@ -40,21 +40,24 @@
 #include <algorithm>
 #include <functional>
 #include <cmath>
+#include <opus/opus.h>
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
 
-static const char* CLIENT_VERSION = "1.3.7";
+static const char* CLIENT_VERSION = "1.4.0";
 static const wchar_t* APP_TITLE = L"轻量多人聊天室 · 原生客户端";
-static const char* UA_CLIENT = "LightChatroomNative/1.3.7";
+static const char* UA_CLIENT = "LightChatroomNative/1.4.0";
 static const char* UA_UPDATER = "LightChatroomUpdater/1.0";
 
-static const int SR = 8000;          // 采样率
-static const int CAP_FRAME = 160;    // 采集帧采样数(20ms, 与服务端二进制协议一致)
-static const int OUT_BLOCK = 160;    // 播放缓冲采样数(20ms), 与采集帧 CAP_FRAME 对齐
+static const int SR = 48000;         // 采样率(Opus/RNNoise 原生 48kHz)
+static const int CAP_FRAME = 960;    // 采集帧采样数(20ms @48kHz, Opus 帧长)
+static const int OUT_BLOCK = 960;    // 播放缓冲采样数(20ms), 与采集帧 CAP_FRAME 对齐
+static const int OPUS_BITRATE = 32000; // Opus 码率(bps), 约为旧 PCM 的 1/4
 static const int HIST_MAX = 1000;    // 本机每个房间最多保留条数
-static const uint8_t BIN_MAGIC = 0xA1;
+[[maybe_unused]] static const uint8_t BIN_MAGIC = 0xA1;       // 旧 PCM 帧(仅识别, 不再发送)
+static const uint8_t BIN_MAGIC_OPUS = 0xA2;  // Opus 帧
 static const int BIN_C2S_HEAD = 3;   // [0xA1][seq:2B 大端]
 static const int BIN_S2C_HEAD = 7;   // [0xA1][from:4B][seq:2B][pcm...]
 // 自适应抖动缓冲: 与 Python 版 native_client.py 的 push_frame 口径一致
@@ -811,12 +814,12 @@ struct SpeakerRing {
         double ms = JITTER_MIN_MS + jitter * 1000.0 * 2.0;
         if (ms < JITTER_MIN_MS) ms = JITTER_MIN_MS;
         if (ms > JITTER_MAX_MS) ms = JITTER_MAX_MS;
-        return (int)(ms * SR / 1000.0);   // 40~80ms -> 320~640 采样
+        return (int)(ms * SR / 1000.0);   // 40~80ms -> 1920~3840 采样 @48kHz
     }
     void reset() { buf.clear(); last_seq = -1; last_arrival_ms = 0; jitter = 0.0; started = false; }
     bool empty() const { return buf.empty(); }
-    // 预缓冲门槛: 攒够目标水位才起播, 否则播放块(40ms/320 采样)会长期只拿到
-    // 半帧(20ms/160 采样), 一半时间吐静音。清空积压后重新进入预缓冲。
+    // 预缓冲门槛: 攒够目标水位才起播, 否则播放块会长期只拿到半帧,
+    // 一半时间吐静音。清空积压后重新进入预缓冲。
     bool ready() {
         if (buf.size() < (size_t)OUT_BLOCK) return false;   // 不足一个播放块则等待, 不吐半块静音
         if (!started && buf.size() < (size_t)target_samples()) return false;  // 首次起播按抖动目标水位预缓冲
@@ -915,6 +918,7 @@ public:
     std::thread wsThread;
     std::atomic<bool> wantConnected{false};
     std::atomic<bool> useBinary{false};
+    std::atomic<bool> useOpus{false};  // 服务端 welcome 确认支持 Opus 后才发语音
     std::atomic<uint16_t> txSeq{0};
     struct OutMsg { bool binary = false; std::string data; };
     std::mutex sendMu;
@@ -940,6 +944,8 @@ public:
     std::vector<WAVEHDR> inHdrs, outHdrs;
     std::mutex audioMu;
     std::unordered_map<int, std::unique_ptr<SpeakerRing>> speakerBufs;
+    OpusEncoder* opusEnc = nullptr;  // 仅 waveInProc(持 audioMu)使用
+    std::unordered_map<int, OpusDecoder*> opusDecs;  // 每说话人一个, audioMu 保护
     std::unordered_map<int, float> speakerGain;
 
     // update
@@ -1266,22 +1272,19 @@ public:
             const int16_t* s = (const int16_t*)hdr->lpData;
             bool sound = false;
             for (int i = 0; i < n; i++) if (s[i] < -100 || s[i] > 100) { sound = true; break; }
-            if (sound && n > 0) {
-                if (app->useBinary.load()) {
-                    // 二进制音频帧: [0xA1][seq:2B 大端][PCM...] 零 base64/JSON 开销
+            if (sound && n == CAP_FRAME && app->useOpus.load() && app->opusEnc) {
+                // Opus 编码后发送: [0xA2][seq:2B 大端][opus包]
+                unsigned char packet[512];
+                int plen = opus_encode(app->opusEnc, s, CAP_FRAME, packet, (opus_int32)sizeof(packet));
+                if (plen > 0) {
                     uint16_t seq = app->txSeq.fetch_add(1) & 0xFFFF;
                     std::string frame;
-                    frame.resize(BIN_C2S_HEAD + hdr->dwBytesRecorded);
-                    frame[0] = (char)BIN_MAGIC;
+                    frame.resize(BIN_C2S_HEAD + (size_t)plen);
+                    frame[0] = (char)BIN_MAGIC_OPUS;
                     frame[1] = (char)((seq >> 8) & 0xFF);
                     frame[2] = (char)(seq & 0xFF);
-                    memcpy(frame.data() + BIN_C2S_HEAD, hdr->lpData, hdr->dwBytesRecorded);
+                    memcpy(frame.data() + BIN_C2S_HEAD, packet, (size_t)plen);
                     app->enqueue_binary(std::move(frame));
-                } else {
-                    std::string b64 = b64_encode((const uint8_t*)hdr->lpData, (size_t)hdr->dwBytesRecorded);
-                    std::string payload = "{\"type\": \"audio\", \"data\": \"";
-                    payload += b64; payload += "\"}";
-                    app->enqueue(std::move(payload));
                 }
             }
         }
@@ -1322,6 +1325,16 @@ public:
         memcpy(hdr->lpData, mixed, OUT_BLOCK * 2);
     }
     bool start_audio() {
+        if (!opusEnc) {
+            int err = 0;
+            opusEnc = opus_encoder_create(SR, 1, OPUS_APPLICATION_VOIP, &err);
+            if (!opusEnc || err != OPUS_OK) { opusEnc = nullptr; return false; }
+            opus_encoder_ctl(opusEnc, OPUS_SET_BITRATE(OPUS_BITRATE));
+            opus_encoder_ctl(opusEnc, OPUS_SET_INBAND_FEC(1));      // 丢包可用下一帧重建
+            opus_encoder_ctl(opusEnc, OPUS_SET_PACKET_LOSS_PERC(10));
+            opus_encoder_ctl(opusEnc, OPUS_SET_DTX(1));             // 静音段极小包
+            opus_encoder_ctl(opusEnc, OPUS_SET_COMPLEXITY(5));
+        }
         WAVEFORMATEX fmt{};
         fmt.wFormatTag = WAVE_FORMAT_PCM; fmt.nChannels = 1; fmt.nSamplesPerSec = SR;
         fmt.wBitsPerSample = 16; fmt.nBlockAlign = 2; fmt.nAvgBytesPerSec = SR * 2; fmt.cbSize = 0;
@@ -1373,9 +1386,16 @@ public:
         std::lock_guard<std::mutex> lk(audioMu);
         inBufs.clear(); outBufs.clear(); inHdrs.clear(); outHdrs.clear();
         speakerBufs.clear();
+        for (auto& kv : opusDecs) if (kv.second) opus_decoder_destroy(kv.second);
+        opusDecs.clear();
+        if (opusEnc) { opus_encoder_destroy(opusEnc); opusEnc = nullptr; }
     }
     void on_voice_join_clicked() {
         if (!joined.load() || in_voice.load()) return;
+        if (!useOpus.load()) {
+            MessageBoxW(hwnd, L"当前服务端不支持 Opus 语音，请先升级服务端到 v1.4.0。", L"语音不可用", MB_OK | MB_ICONWARNING);
+            return;
+        }
         if (!start_audio()) {
             MessageBoxW(hwnd, L"麦克风或扬声器不可用", L"麦克风不可用", MB_OK | MB_ICONERROR);
             return;
@@ -1765,7 +1785,7 @@ public:
             lastRxMs.store(now_ms());
             std::string join = "{\"type\": \"join\", \"nickname\": " + json_quote(narrow(joinNick)) +
                 ", \"room\": " + json_quote(narrow(joinRoom)) + ", \"password\": " + json_quote(narrow(joinPwd)) +
-                ", \"cap\": {\"bin\": true}}";
+                ", \"cap\": {\"bin\": true, \"opus\": true}}";
             bool sendOk = ws_send_text(c, join);
             std::atomic<bool> senderRun{true};
             std::thread sender;
@@ -1879,19 +1899,37 @@ public:
         ptr->push_frame(samples, count, seq);
     }
     void handle_binary_audio(const uint8_t* p, size_t n) {
-        if (n < (size_t)BIN_S2C_HEAD + 2 || p[0] != BIN_MAGIC) return;
+        if (n < (size_t)BIN_S2C_HEAD + 1 || p[0] != BIN_MAGIC_OPUS) return;  // 只收 Opus 帧
         uint32_t u = ((uint32_t)p[1] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 8) | (uint32_t)p[4];
         int from = (int)u; // 用无符号移位组装, 避免有符号左移进符号位的 UB
         int seq = ((int)p[5] << 8) | (int)p[6];
-        size_t len = n - BIN_S2C_HEAD;
-        len -= len % 2;
-        if (!len) return;
-        // BIN_S2C_HEAD=7 是奇数, 直接把 p+7 当 int16_t* 会未对齐; 复制到对齐缓冲再入队
-        std::vector<int16_t> pcm(len / 2);
-        memcpy(pcm.data(), p + BIN_S2C_HEAD, pcm.size() * 2);
-        push_pcm(from, pcm.data(), pcm.size(), seq);
+        if (!in_voice.load()) return;
+        std::lock_guard<std::mutex> lk(audioMu);
+        auto& ringPtr = speakerBufs[from];
+        if (!ringPtr) ringPtr = std::make_unique<SpeakerRing>();
+        OpusDecoder* dec = nullptr;
+        auto it = opusDecs.find(from);
+        if (it != opusDecs.end()) dec = it->second;
+        else {
+            int err = 0;
+            dec = opus_decoder_create(SR, 1, &err);
+            if (!dec || err != OPUS_OK) return;
+            opusDecs[from] = dec;
+        }
+        const unsigned char* packet = p + BIN_S2C_HEAD;
+        int plen = (int)(n - BIN_S2C_HEAD);
+        int16_t pcm[CAP_FRAME];
+        // 恰好丢了上一帧时, 用本帧携带的 FEC 数据重建它, 再解本帧
+        int gap = ringPtr->last_seq >= 0 ? ((seq - ringPtr->last_seq) & 0xFFFF) : 1;
+        if (gap == 2) {
+            int got = opus_decode(dec, packet, plen, pcm, CAP_FRAME, 1);
+            if (got > 0) ringPtr->push_frame(pcm, (size_t)got, (seq - 1) & 0xFFFF);
+        }
+        int got = opus_decode(dec, packet, plen, pcm, CAP_FRAME, 0);
+        if (got > 0) ringPtr->push_frame(pcm, (size_t)got, seq);
     }
     void on_audio_msg(int speaker, const std::string& b64, int seq) {
+        if (useOpus.load()) return;  // Opus 模式不收旧 PCM/JSON 帧(采样率不同)
         if (!in_voice.load() || b64.empty()) return;
         static thread_local std::vector<uint8_t> raw;
         if (raw.size() < 30000) raw.resize(30000);
@@ -1926,6 +1964,8 @@ public:
                 myId = (int)id; joined = true;
                 bool bin = false; json_get_bool(raw, "bin", bin);
                 useBinary = bin;
+                bool opus = false; json_get_bool(raw, "opus", opus);
+                useOpus = opus;  // 旧服务端不回 opus 字段 => 语音不可用(同编码互通)
                 save_config(joinServer, joinNick, joinRoom, joinPwd);
                 if (!everJoined) {
                     everJoined = true;
@@ -1936,6 +1976,7 @@ public:
                     {
                         std::lock_guard<std::mutex> lk(audioMu);
                         for (auto& kv : speakerBufs) if (kv.second) kv.second->reset();
+                        for (auto& kv : opusDecs) if (kv.second) opus_decoder_ctl(kv.second, OPUS_RESET_STATE);
                         speakerGain.clear();
                     }
                     txSeq.store(0);

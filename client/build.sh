@@ -9,7 +9,7 @@ mkdir -p build dist
   -finput-charset=UTF-8 -fexec-charset=UTF-8 -DUNICODE -D_UNICODE \
   -fuse-ld=lld native_client.cpp build/res.o \
   -o "dist/轻量聊天室.exe" \
-  -lwinhttp -lwinmm -lcomctl32 -lcomdlg32 -lshell32 -lbcrypt -lgdi32 -luser32 -ladvapi32 -lole32 \
+  -lopus -lwinhttp -lwinmm -lcomctl32 -lcomdlg32 -lshell32 -lbcrypt -lgdi32 -luser32 -ladvapi32 -lole32 \
   -static -static-libgcc -static-libstdc++ \
   -ffunction-sections -fdata-sections -Wl,--gc-sections
 ls -lh "dist/轻量聊天室.exe"

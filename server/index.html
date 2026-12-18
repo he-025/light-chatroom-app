@@ -156,6 +156,7 @@ function addSys(content) {
 /* ---------- 连接: 单 WSS 通道 + 断线自动重连 ---------- */
 let reconnectTimer = null, reconnectDelay = 1, everJoined = false, historyLoaded = false;
 let binAudio = false;   // welcome 里确认的二进制帧能力
+let opusAudio = false;  // welcome 里确认的 Opus 编码能力(新版服务端+新版桌面端)
 let txSeq = 0;          // 每连接独立序号, 重连后归零
 
 function scheduleReconnect() {
@@ -182,9 +183,12 @@ function openSocket() {
   ws.binaryType = "arraybuffer";   // 二进制音频帧走 ArrayBuffer
   ws.onopen = () => {
     txSeq = 0;
-    // 能力协商: 声明支持二进制帧, 服务端按能力分别下发(旧服务端自动忽略 cap)
+    // 能力协商: 声明二进制帧 + Opus(仅浏览器支持 WebCodecs 时)。
+    // 服务端按 cap 分组下发: Opus 帧只给声明 opus 的端, 与新版桌面端互通;
+    // 旧服务端忽略 cap.opus, 回退到 PCM 8kHz 二进制帧。
     ws.send(JSON.stringify({type: "join", nickname: myName,
-                            room: myRoom, password: pwd, cap: {bin: 1}}));
+                            room: myRoom, password: pwd,
+                            cap: {bin: 1, opus: webcodecsReady() ? 1 : 0}}));
   };
   ws.onerror = () => {
     $("status").textContent = "未连接";
@@ -212,6 +216,7 @@ function openSocket() {
     if (m.type === "welcome") {
       myId = m.id;
       binAudio = !!m.bin;
+      opusAudio = !!m.opus && webcodecsReady();
       everJoined = true;
       reconnectDelay = 1;
       $("login").style.display = "none";
@@ -291,10 +296,11 @@ $("export").onclick = () => {
      补偿长度严格跟 20ms 帧长绑定。
    - 二进制音频帧 [0xA1][seq:2B][PCM] 上行 / [0xA1][from:4B][seq:2B][PCM]
      下行; 旧服务端无 bin 能力时自动退回 JSON/base64。 */
-const SR = 8000;
-const FRAME_LEN = 160;              // 20ms @ 8kHz
+const SR = 48000;
+const FRAME_LEN = 960;              // 20ms @ 48kHz (Opus 原生帧长)
 const FRAME_MS = FRAME_LEN / SR * 1000;
-const BIN_MAGIC = 0xA1;
+const BIN_MAGIC = 0xA1;             // 旧 PCM 帧(回退路径)
+const BIN_MAGIC_OPUS = 0xA2;        // 新版 Opus 帧
 let localStream = null, inVoice = false, muted = false;
 let audioCtx = null, micSrc = null, captureNode = null, playbackNode = null;
 let workletUrl = null, workletOk = false;
@@ -305,7 +311,7 @@ const peerGain = {};                // fromId -> 本机收听增益(0~2, 默认 
 
 /* AudioWorklet 模块用 Blob URL 内联加载, 保持"单端口单文件"部署方式不变 */
 const WORKLET_SRC = `
-const FRAME_LEN = 160;
+const FRAME_LEN = 960;
 class ChatroomCapture extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -445,21 +451,145 @@ async function ensureWorklet(ctx) {
   await ctx.audioWorklet.addModule(workletUrl);
 }
 
+/* ============ Opus 编解码(WebCodecs) — 与新版桌面端 48kHz/20ms 互通 ============
+   浏览器原生 AudioEncoder/AudioDecoder('opus') 产出的是裸 Opus 包(RFC6716),
+   已验证与 libopus(桌面端)双向兼容: 本端编码帧可被 libopus 解码, 桌面端
+   带 FEC/DTX 的帧可被本端解码。每个说话人独立 decoder 保持解码状态。 */
+let opusEnc = null;                 // AudioEncoder
+const opusDecs = new Map();         // fromId -> AudioDecoder (Opus 解码有状态)
+let opusBusy = false;               // 编码背压: 队列过长时丢最旧, 保证实时性
+const OPUS_CFG_E = {codec: "opus", sampleRate: 48000, numberOfChannels: 1,
+                    bitrate: 32000, latencyMode: "realtime"};
+const OPUS_CFG_D = {codec: "opus", sampleRate: 48000, numberOfChannels: 1};
+
+function webcodecsReady() {
+  return !!(window.AudioEncoder && window.AudioDecoder &&
+            window.AudioData && window.EncodedAudioChunk);
+}
+
+async function initOpusCodecs() {
+  try {
+    const se = await AudioEncoder.isConfigSupported(OPUS_CFG_E);
+    const sd = await AudioDecoder.isConfigSupported(OPUS_CFG_D);
+    if (!se.supported || !sd.supported) return false;
+    opusEnc = new AudioEncoder({
+      output: chunk => {
+        try {
+          const bytes = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(bytes);                    // 必须用 copyTo, .data getter 失效
+          if (bytes.length >= 2 && ws && ws.readyState === 1) {
+            sendRawFrame(BIN_MAGIC_OPUS, opusTxSeq++ & 0xffff, bytes);
+          }
+        } catch (_) {}
+        try { chunk.close(); } catch (_) {}
+      },
+      error: () => {}
+    });
+    opusEnc.configure(OPUS_CFG_E);
+    opusTxSeq = txSeq;   // 续用当前连接序号
+    return true;
+  } catch (_) { return false; }
+}
+let opusTxSeq = 0;
+
+/* 主线程: 48k PCM(Int16 bytes) -> Opus 编码 -> 0xA2 帧 */
+function encodeOpus(seq, u8) {
+  if (!opusEnc || opusEnc.state !== "configured") return;
+  try {
+    if (opusEnc.encodeQueueSize > 3) return;      // 背压: 丢弃, 避免累积延迟
+    const n = Math.floor(u8.byteLength / 2);
+    if (n !== FRAME_LEN) return;
+    const f32 = new Float32Array(n);
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    for (let i = 0; i < n; i++) f32[i] = dv.getInt16(i * 2, true) / 32768;
+    const ad = new AudioData({format: "f32-planar", sampleRate: 48000,
+      numberOfFrames: n, numberOfChannels: 1, timestamp: (seq & 0xffff) * 20000,
+      data: f32});
+    opusEnc.encode(ad);
+    try { ad.close(); } catch (_) {}
+  } catch (_) {}
+}
+
+/* 每个说话人一个 decoder(闭包捕获 from), 输出按 decode 顺序出队 seq */
+const opusSeqQueues = new Map();    // from -> [seq,...]
+function getOpusDecoder(from) {
+  let dec = opusDecs.get(from);
+  if (dec) return dec;
+  try {
+    dec = new AudioDecoder({
+      output: ad => {
+        try {
+          const q = opusSeqQueues.get(from);
+          const seq = (q && q.length) ? q.shift() : -1;
+          if (ad.numberOfChannels !== 1) return;
+          const f32 = new Float32Array(ad.numberOfFrames);
+          ad.copyTo(f32, {format: "f32-planar", planeIndex: 0});
+          const pcm = new ArrayBuffer(f32.length * 2);
+          const dv = new DataView(pcm);
+          for (let i = 0; i < f32.length; i++) {
+            let v = f32[i]; v = v < -1 ? -1 : (v > 1 ? 1 : v);
+            dv.setInt16(i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+          }
+          feedPlay(from, seq, pcm);
+        } catch (_) {}
+        try { ad.close(); } catch (_) {}
+      },
+      error: () => {}
+    });
+    dec.configure(OPUS_CFG_D);
+    opusDecs.set(from, dec);
+    opusSeqQueues.set(from, []);
+  } catch (_) { dec = null; }
+  return dec;
+}
+
+/* 主线程: 0xA2 opus 包 -> Opus 解码 -> PCM -> playback worklet */
+function decodeOpus(from, seq, bytes) {
+  if (!opusAudio) return;
+  if (bytes.length < 2) return;               // DTX 空包: 跳过(接收端按丢帧 PLC 处理)
+  const dec = getOpusDecoder(from);
+  if (!dec || dec.state !== "configured") return;
+  try {
+    const q = opusSeqQueues.get(from);
+    if (q && q.length < 32) q.push(seq);       // 保序队列, 与解码输出顺序一致
+    const chunk = new EncodedAudioChunk({type: "key",
+      timestamp: (seq & 0xffff) * 20000, duration: 20000, data: bytes});
+    dec.decode(chunk);
+  } catch (_) {}
+}
+
+function closeOpusDecoder(from) {
+  const dec = opusDecs.get(from);
+  if (dec) { try { dec.close(); } catch (_) {} opusDecs.delete(from); }
+  opusSeqQueues.delete(from);
+}
+function closeOpusCodecs() {
+  if (opusEnc) { try { opusEnc.close(); } catch (_) {} opusEnc = null; }
+  opusDecs.forEach(d => { try { d.close(); } catch (_) {} });
+  opusDecs.clear(); opusSeqQueues.clear();
+}
+
+
 /* ---------- 统一的发送 / 播放入口 ---------- */
-function sendPcmFrame(seq, u8) {
+function sendRawFrame(magic, seq, payload) {
   if (!ws || ws.readyState !== 1) return;
   try {
     if (binAudio) {
-      const frame = new ArrayBuffer(3 + u8.byteLength);
+      const frame = new ArrayBuffer(3 + payload.byteLength);
       const v = new DataView(frame);
-      v.setUint8(0, BIN_MAGIC);
+      v.setUint8(0, magic);
       v.setUint16(1, seq & 0xffff, false);        // 大端
-      new Uint8Array(frame, 3).set(u8);
+      new Uint8Array(frame, 3).set(payload);
       ws.send(frame);
-    } else {
-      ws.send(JSON.stringify({type: "audio", seq, data: bytesToB64(u8)}));
+    } else if (magic === BIN_MAGIC) {
+      // JSON/base64 回退只支持 PCM 帧
+      ws.send(JSON.stringify({type: "audio", seq, data: bytesToB64(payload)}));
     }
   } catch (_) {}
+}
+function sendPcmFrame(seq, u8) {
+  if (opusAudio) { encodeOpus(seq, u8); return; }   // Opus 模式: 编码后发 0xA2
+  sendRawFrame(BIN_MAGIC, seq, u8);                 // PCM 回退: 发 0xA1
 }
 function feedPlay(id, seq, pcmBuf) {
   if (!inVoice) return;
@@ -479,13 +609,19 @@ function feedPlay(id, seq, pcmBuf) {
 function onBinaryFrame(buf) {
   if (!inVoice || buf.byteLength < 9) return;
   const v = new DataView(buf);
-  if (v.getUint8(0) !== BIN_MAGIC) return;
+  const magic = v.getUint8(0);
+  if (magic !== BIN_MAGIC && magic !== BIN_MAGIC_OPUS) return;
   const from = v.getUint32(1, false), seq = v.getUint16(5, false);
+  const payload = buf.slice(7);
   lastAudioTs[from] = Date.now();
-  feedPlay(from, seq, buf.slice(7));
+  if (magic === BIN_MAGIC_OPUS) {
+    decodeOpus(from, seq, new Uint8Array(payload));  // Opus 解码 -> PCM -> 播放
+  } else {
+    feedPlay(from, seq, payload);                     // 旧 PCM 帧
+  }
 }
 function onAudioFrame(from, data, seq = -1) {
-  if (!inVoice || !data) return;
+  if (!inVoice || !data || opusAudio) return;  // Opus 模式不收旧 PCM/JSON 帧
   lastAudioTs[from] = Date.now();
   try {
     const bin = atob(data);
@@ -525,7 +661,8 @@ function updateVoiceState() {
   const el = $("peerState");
   if (!inVoice) { el.textContent = "语音状态: 未加入"; return; }
   el.textContent = "语音状态: " + (ws && ws.readyState === 1
-    ? "✅ 已连接 · wss 中继 · " + (n ? n + " 人正在说话" : "待机")
+    ? "✅ 已连接 · " + (opusAudio ? "Opus 48k" : "PCM 8k") + " · "
+      + (n ? n + " 人正在说话" : "待机")
     : "⚠️ 连接已断开, 正在自动重连…");
 }
 setInterval(updateVoiceState, 800);
@@ -583,6 +720,7 @@ function onVoiceList(members) {
   Object.keys(lastAudioTs).forEach(id => {
     if (!members.some(m => m.id === Number(id))) {
       delete lastAudioTs[id]; delete peerGain[id];
+      closeOpusDecoder(Number(id));
       if (workletOk && playbackNode)
         playbackNode.port.postMessage({type: "remove", id: Number(id)});
       if (legacyPlay[id]) {
@@ -604,6 +742,11 @@ async function startVoice() {
       audio: { echoCancellation: true, noiseSuppression: true,
                autoGainControl: true, channelCount: 1, sampleRate: SR }
     });
+    // Opus 模式: 初始化 WebCodecs 编解码器(失败则自动回退 PCM)
+    if (opusAudio && !(await initOpusCodecs())) {
+      addSys("Opus 编解码初始化失败, 已回退到兼容PCM模式");
+      opusAudio = false;
+    }
   } catch (e) {
     addSys("无法使用麦克风: " + e.message);
     return;
@@ -691,6 +834,7 @@ function stopVoice() {
   Object.keys(legacyPlay).forEach(id => delete legacyPlay[id]);
   Object.keys(lastAudioTs).forEach(id => delete lastAudioTs[id]);
   Object.keys(peerGain).forEach(id => delete peerGain[id]);
+  closeOpusCodecs();
   if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
 }
 function resetVoiceUI() {
