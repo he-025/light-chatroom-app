@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>轻量多人聊天室</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Microsoft YaHei", sans-serif; background: #f0f2f5;
+         display: flex; justify-content: center; height: 100vh; }
+  #app { width: min(760px, 100%); display: flex; flex-direction: column;
+         background: #fff; box-shadow: 0 0 24px rgba(0,0,0,.08); }
+  header { padding: 14px 18px; background: #2f6fed; color: #fff;
+           display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 18px; }
+  #status { font-size: 13px; opacity: .9; }
+  #updateTip { font-size: 12px; opacity: .92; }
+  #updateTip a { color: #fff; text-decoration: underline; }
+  #login { padding: 22px; display: flex; flex-direction: column; gap: 12px; }
+  #login input { padding: 11px 12px; font-size: 15px; border: 1px solid #d5dbe5;
+                 border-radius: 8px; }
+  #login .hint { font-size: 12px; color: #8a93a5; line-height: 1.5; margin-top: -4px; }
+  #login button, #send, #export { border: 0; border-radius: 8px; cursor: pointer;
+                 background: #2f6fed; color: #fff; font-size: 15px; }
+  #login button { padding: 12px; }
+  #chat { display: none; flex: 1; flex-direction: column; min-height: 0; }
+  #messages { flex: 1; overflow-y: auto; padding: 16px 18px; }
+  .msg { margin-bottom: 12px; max-width: 78%; }
+  .msg .meta { font-size: 12px; color: #8a93a5; margin-bottom: 3px; }
+  .msg .bubble { display: inline-block; padding: 8px 12px; border-radius: 12px;
+                 background: #eef1f6; font-size: 15px; line-height: 1.45;
+                 word-break: break-word; white-space: pre-wrap; }
+  .msg.me { margin-left: auto; text-align: right; }
+  .msg.me .bubble { background: #2f6fed; color: #fff; text-align: left; }
+  .sys { text-align: center; color: #9aa3b2; font-size: 12px; margin: 10px 0; }
+  #bar { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #e5e9f0; }
+  #text { flex: 1; padding: 11px 12px; font-size: 15px;
+          border: 1px solid #d5dbe5; border-radius: 8px; }
+  #send { padding: 0 20px; }
+  #export { padding: 0 14px; background: #eef1f6; color: #2f6fed; }
+  /* 语音通话面板 */
+  #voicebar { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+              background: #f7f9fc; border-bottom: 1px solid #e5e9f0;
+              font-size: 13px; flex-wrap: wrap; }
+  #voicebar button { border: 0; border-radius: 6px; cursor: pointer;
+                     padding: 6px 12px; font-size: 13px; }
+  #voiceJoin { background: #2f6fed; color: #fff; }
+  #voiceMute { background: #eef1f6; color: #2f6fed; display: none; }
+  #voiceLeave { background: #e84545; color: #fff; display: none; }
+  .vmember { background: #e3ecff; color: #2f6fed; border-radius: 10px;
+             padding: 2px 10px; }
+  .vmember.muted { background: #eef1f6; color: #9aa3b2; }
+  #voiceTest { background: #ff9800; color: #fff; }
+  /* 语音诊断面板 */
+  #voiceDiag { display: none; padding: 8px 12px; background: #fafbfc;
+               border-bottom: 1px solid #e5e9f0; font-size: 12px;
+               color: #5a6478; flex-direction: column; gap: 6px; }
+  .diagrow { display: flex; align-items: center; gap: 8px; }
+  .diagrow .lbl { width: 74px; flex-shrink: 0; }
+  .meter { flex: 1; height: 8px; background: #e5e9f0; border-radius: 4px;
+           overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0%;
+               background: #2f6fed; transition: width .1s; }
+  .meter.out > i { background: #4caf50; }
+  .diagval { width: 40px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  #peerState { font-size: 12px; color: #8a93a5; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>轻量多人聊天室</h1>
+    <div style="display:flex;align-items:center;gap:14px">
+      <span id="updateTip" style="display:none"></span>
+      <span id="status">未连接</span>
+    </div>
+  </header>
+
+  <div id="login">
+    <input id="nickname" placeholder="你的昵称" maxlength="20">
+    <input id="room" placeholder="房间名(默认:大厅)" maxlength="20">
+    <input id="password" type="password" placeholder="进入密码" maxlength="30">
+    <button id="joinBtn">进入聊天室</button>
+    <div id="loginErr" style="color:#e84545;font-size:13px;text-align:center"></div>
+  </div>
+
+  <div id="chat">
+    <div id="voicebar">
+      <button id="voiceJoin">🎤 加入语音</button>
+      <button id="voiceMute">静音</button>
+      <button id="voiceLeave">挂断</button>
+      <button id="voiceTest">🔈 测试扬声器</button>
+      <span id="voiceList" style="color:#8a93a5">语音通话未开启</span>
+    </div>
+    <div id="voiceDiag">
+      <div class="diagrow"><span class="lbl">麦克风音量</span><div class="meter"><i id="micMeter"></i></div><span class="diagval" id="micVal">0</span></div>
+      <div class="diagrow"><span class="lbl">收到对方音量</span><div class="meter out"><i id="peerMeter"></i></div><span class="diagval" id="peerVal">0</span></div>
+      <div id="peerState">连接状态: 未连接</div>
+    </div>
+    <div id="volumePanel" style="display:none;padding:8px 12px;background:#fafbfc;
+         border-bottom:1px solid #e5e9f0;font-size:12px;color:#5a6478"></div>
+    <div id="messages"></div>
+    <div id="bar">
+      <input id="text" placeholder="输入消息,回车发送" maxlength="500">
+      <button id="export">导出记录</button>
+      <button id="send">发送</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let ws = null, myName = "", myRoom = "", myId = 0;
+const log = [];  // 本页消息, 用于导出; 持久化在 localStorage
+/* 聊天记录只存在客户端本机, 按房间分别保存 */
+const historyKey = () => "chat_history_" + myRoom;
+function storedMessages() {
+  try { return JSON.parse(localStorage.getItem(historyKey()) || "[]"); }
+  catch (e) { return []; }
+}
+function storeMessage(nickname, content, ts) {
+  try {
+    const arr = storedMessages();
+    arr.push({nickname, content, ts});
+    if (arr.length > 1000) arr.splice(0, arr.length - 1000);
+    localStorage.setItem(historyKey(), JSON.stringify(arr));
+  } catch (e) {}
+}
+const $ = id => document.getElementById(id);
+const fmt = ts => new Date(ts * 1000).toLocaleTimeString("zh-CN", {hour12: false});
+
+/* 网页版自动连接提供当前页面的服务器, HTTPS 页面使用 WSS */
+function buildWsUrl() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${location.host}/ws`;
+}
+
+function addMsg(nickname, content, ts, keep = true) {
+  log.push(`[${fmt(ts)}] ${nickname}: ${content}`);
+  if (log.length > 1000) log.shift();
+  if (keep) storeMessage(nickname, content, ts);
+  const div = document.createElement("div");
+  div.className = "msg" + (nickname === myName ? " me" : "");
+  div.innerHTML = `<div class="meta"></div><span class="bubble"></span>`;
+  div.querySelector(".meta").textContent = `${nickname} · ${fmt(ts)}`;
+  div.querySelector(".bubble").textContent = content;
+  $("messages").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+function addSys(content) {
+  const div = document.createElement("div");
+  div.className = "sys"; div.textContent = content;
+  $("messages").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+/* ---------- 连接: 单 WSS 通道 + 断线自动重连 ---------- */
+let reconnectTimer = null, reconnectDelay = 1, everJoined = false, historyLoaded = false;
+let binAudio = false;   // welcome 里确认的二进制帧能力
+let txSeq = 0;          // 每连接独立序号, 重连后归零
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  $("status").textContent = `连接已断开, ${reconnectDelay} 秒后自动重连…`;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    openSocket();
+  }, reconnectDelay * 1000);
+  reconnectDelay = Math.min(reconnectDelay * 2, 8);
+}
+
+function openSocket() {
+  const pwd = $("password").value;
+  // 防止重复点击加入导致同一页面残留多条连接
+  if (ws) { ws.onclose = null; try { ws.close(); } catch (_) {} ws = null; }
+  try {
+    ws = new WebSocket(buildWsUrl());
+  } catch (e) {
+    $("loginErr").textContent = "地址格式有误: " + e.message;
+    $("status").textContent = "未连接";
+    return;
+  }
+  ws.binaryType = "arraybuffer";   // 二进制音频帧走 ArrayBuffer
+  ws.onopen = () => {
+    txSeq = 0;
+    // 能力协商: 声明支持二进制帧, 服务端按能力分别下发(旧服务端自动忽略 cap)
+    ws.send(JSON.stringify({type: "join", nickname: myName,
+                            room: myRoom, password: pwd, cap: {bin: 1}}));
+  };
+  ws.onerror = () => {
+    $("status").textContent = "未连接";
+    if (!everJoined)
+      $("loginErr").textContent = "连接服务器失败,请检查地址、网络及后端是否已部署";
+  };
+  ws.onclose = () => {
+    if ($("chat").style.display === "flex")
+      $("status").textContent = "连接已断开, 正在自动重连…";
+    // 语音设备保持开启: 重连后 welcome 会自动重新 voice_join, 不重建 AudioContext
+    if (everJoined) scheduleReconnect();
+  };
+  ws.onmessage = e => {
+    if (e.data instanceof ArrayBuffer) { onBinaryFrame(e.data); return; }
+    let m;
+    try { m = JSON.parse(e.data); } catch (_) { return; }
+    if (!m || typeof m !== "object") return;
+    if (m.type === "error") {
+      // 密码错误: 留在登录页并提示, 不再自动重连
+      everJoined = false;
+      $("loginErr").textContent = m.content;
+      ws.close();
+      return;
+    }
+    if (m.type === "welcome") {
+      myId = m.id;
+      binAudio = !!m.bin;
+      everJoined = true;
+      reconnectDelay = 1;
+      $("login").style.display = "none";
+      $("chat").style.display = "flex";
+      $("status").textContent = `房间「${myRoom}」· ${myName}`;
+      if (!historyLoaded) {   // 重连不重复加载本机记录
+        historyLoaded = true;
+        const stored = storedMessages();
+        if (stored.length) {
+          addSys(`— 已从本机加载 ${stored.length} 条聊天记录 —`);
+          stored.forEach(x => addMsg(x.nickname, x.content, x.ts, false));
+        } else {
+          addSys("— 本机暂无该房间的聊天记录 —");
+        }
+      }
+      // 自动重连后恢复语音: 设备与播放图都还在, 只需重新加入语音名单
+      // 同时重置采集端序号(每连接独立), 避免接收端把旧序号当成大空洞
+      if (inVoice) {
+        if (captureNode) captureNode.port.postMessage({type: "reset"});
+        ws.send(JSON.stringify({type: "voice_join"}));
+      }
+      $("text").focus();
+      return;
+    }
+    if (m.type === "chat") {
+      addMsg(m.nickname, m.content, m.ts === undefined ? Date.now()/1000 : m.ts);
+    } else if (m.type === "system") {
+      addSys(m.content);
+    } else if (m.type === "users") {
+      if ($("chat").style.display === "flex") {
+        $("status").textContent = `房间「${myRoom}」· ${myName} · 在线 ${m.count} 人`;
+      }
+    } else if (m.type === "voice") {
+      onVoiceList(m.members);
+    } else if (m.type === "audio") {
+      onAudioFrame(m.from, m.data, m.seq === undefined ? -1 : m.seq);
+    }
+  };
+}
+
+$("joinBtn").onclick = () => {
+  myName = $("nickname").value.trim() || "匿名";
+  myRoom = $("room").value.trim() || "大厅";
+  $("loginErr").textContent = "";
+  $("status").textContent = "连接中...";
+  everJoined = false; historyLoaded = false; reconnectDelay = 1;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  openSocket();
+};
+
+function sendText() {
+  const v = $("text").value.trim();
+  if (!v || !ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({type: "chat", content: v}));
+  $("text").value = "";
+}
+$("send").onclick = sendText;
+$("text").addEventListener("keydown", e => { if (e.key === "Enter") sendText(); });
+
+$("export").onclick = () => {
+  const blob = new Blob([log.join("\n")], {type: "text/plain;charset=utf-8"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `聊天记录_${myRoom}_${new Date().toISOString().slice(0,10)}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+/* ---------- 语音通话(经 wss 中继, 跨网稳定) ----------
+   优化要点:
+   - 全页面只有一个 AudioContext(8kHz), 采集与播放都跑在 AudioWorklet 的
+     音频渲染线程上, 不再被主线程 UI 阻塞, 也不再为每个说话人开一个 Context。
+   - 抖动缓冲与播放排程统一放在 Worklet 内, 用 sample clock(currentFrame)
+     计时; 主线程只做"收到帧 -> postMessage(transfer ArrayBuffer)"。
+     这样主线程 Date.now 与音频时钟不会两套基准打架。
+   - 自适应抖动缓冲 40~80ms、序号去重、短空洞渐弱补偿(PLC)、VAD 静音协调,
+     补偿长度严格跟 20ms 帧长绑定。
+   - 二进制音频帧 [0xA1][seq:2B][PCM] 上行 / [0xA1][from:4B][seq:2B][PCM]
+     下行; 旧服务端无 bin 能力时自动退回 JSON/base64。 */
+const SR = 8000;
+const FRAME_LEN = 160;              // 20ms @ 8kHz
+const FRAME_MS = FRAME_LEN / SR * 1000;
+const BIN_MAGIC = 0xA1;
+let localStream = null, inVoice = false, muted = false;
+let audioCtx = null, micSrc = null, captureNode = null, playbackNode = null;
+let workletUrl = null, workletOk = false;
+let legacyProc = null, legacySilent = null;
+const legacyPlay = {};              // 回退路径: id -> {gain, next}
+const lastAudioTs = {};             // fromId -> 最近收到音频的时间(用于显示活跃)
+const peerGain = {};                // fromId -> 本机收听增益(0~2, 默认 1)
+
+/* AudioWorklet 模块用 Blob URL 内联加载, 保持"单端口单文件"部署方式不变 */
+const WORKLET_SRC = `
+const FRAME_LEN = 160;
+class ChatroomCapture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.acc = new Float32Array(FRAME_LEN); this.n = 0;
+    this.seq = 0; this.muted = false;
+    this.port.onmessage = e => {
+      if (!e.data) return;
+      if (e.data.type === 'mute') this.muted = !!e.data.value;
+      if (e.data.type === 'reset') { this.n = 0; this.seq = 0; }
+    };
+  }
+  process(inputs, outputs) {
+    if (outputs[0] && outputs[0][0]) outputs[0][0].fill(0); // 静音输出, 只驱动节点
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    let idx = 0;
+    while (idx < ch.length) {
+      const take = Math.min(FRAME_LEN - this.n, ch.length - idx);
+      this.acc.set(ch.subarray(idx, idx + take), this.n);
+      this.n += take; idx += take;
+      if (this.n === FRAME_LEN) {
+        const pcm = new Int16Array(FRAME_LEN);
+        let peak = 0, energy = 0;
+        for (let i = 0; i < FRAME_LEN; i++) {
+          let s = this.acc[i]; s = s < -1 ? -1 : (s > 1 ? 1 : s);
+          const v = s < 0 ? s * 0x8000 : s * 0x7FFF;
+          pcm[i] = v; energy += v * v;
+          const a = Math.abs(v); if (a > peak) peak = a;
+        }
+        const level = Math.sqrt(energy / FRAME_LEN);
+        // VAD: 静音帧不发送; 接收端据此把停顿识别为新语音段而非丢包
+        if (!this.muted && peak > 100)
+          this.port.postMessage({pcm: pcm.buffer, seq: this.seq, level}, [pcm.buffer]);
+        else
+          this.port.postMessage({silent: true, level});
+        this.seq = (this.seq + 1) & 0xffff;
+        this.n = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('chatroom-capture', ChatroomCapture);
+
+class ChatroomPlayback extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.speakers = new Map();
+    this.port.onmessage = e => this.onMsg(e.data);
+  }
+  target(s) {
+    const ms = Math.max(40, Math.min(80, 40 + s.jitter * 1000 * 2));
+    return Math.floor(ms * sampleRate / 1000);
+  }
+  onMsg(d) {
+    if (d.type === 'gain') { const s = this.speakers.get(d.id); if (s) s.gain = d.v; return; }
+    if (d.type === 'remove') { this.speakers.delete(d.id); return; }
+    if (d.type === 'clear') {
+      this.speakers.forEach(s => { s.q.length = 0; s.started = false; });
+      return;
+    }
+    if (d.type !== 'frame') return;
+    const arr = new Int16Array(d.pcm);
+    let s = this.speakers.get(d.id);
+    if (!s) {
+      s = {q: [], gain: d.gain === undefined ? 1 : d.gain,
+           lastSeq: -1, lastFrame: -1, jitter: 0, started: false};
+      this.speakers.set(d.id, s);
+    }
+    const now = currentFrame;                    // 统一用音频 sample clock
+    const dt = s.lastFrame >= 0 ? (now - s.lastFrame) / sampleRate : 0;
+    const expected = FRAME_LEN / sampleRate;
+    if (dt > 0 && dt < 1) s.jitter = 0.9 * s.jitter + 0.1 * Math.abs(dt - expected);
+    let gap = 1;
+    if (d.seq >= 0 && s.lastSeq >= 0) {
+      gap = (d.seq - s.lastSeq) & 0xffff;
+      if (gap === 0) return;                     // 重复帧
+    }
+    const target = this.target(s);
+    // VAD 静音 / 长时间中断 => 新语音段, 清空积压且不补偿, 避免机械噪声
+    if (dt > 0.3 || gap > 8) { s.q.length = 0; s.started = false; }
+    else if (d.seq >= 0 && gap > 1 && gap <= 3) {
+      const prev = s.q.slice(-FRAME_LEN);        // 补偿长度跟帧长绑定
+      for (let k = 0; k < gap - 1; k++) {
+        const fade = Math.max(0, 0.6 - k * 0.25);
+        for (let i = 0; i < FRAME_LEN; i++) s.q.push((prev[i] || 0) * fade);
+      }
+    }
+    s.lastSeq = d.seq; s.lastFrame = now;
+    for (let i = 0; i < arr.length; i++) s.q.push(arr[i] / 32768);
+    const cap = target + FRAME_LEN;             // 缓冲按时间有界
+    if (s.q.length > cap) s.q.splice(0, s.q.length - cap);
+    if (!s.started && s.q.length >= target) s.started = true;
+  }
+  process(inputs, outputs) {
+    const out = outputs[0] && outputs[0][0];
+    if (!out) return true;
+    out.fill(0);
+    const n = out.length;
+    for (const s of this.speakers.values()) {
+      if (!s.started) continue;
+      const chunk = s.q.splice(0, Math.min(n, s.q.length));
+      for (let i = 0; i < chunk.length; i++) out[i] += chunk[i] * s.gain;
+      if (s.q.length === 0) s.started = false;
+    }
+    for (let i = 0; i < n; i++) out[i] = Math.max(-1, Math.min(1, out[i]));
+    return true;
+  }
+}
+registerProcessor('chatroom-playback', ChatroomPlayback);
+`;
+
+function ensureCtx() { return window.AudioContext || window.webkitAudioContext; }
+function bytesToB64(u8) {
+  let bin = "";
+  const CH = 0x8000;
+  for (let i = 0; i < u8.length; i += CH)
+    bin += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+  return btoa(bin);
+}
+// Int16 字节 -> Float32 (仅 JSON 兼容路径与回退播放用)
+function pcmToFloat(u8) {
+  const v = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const n = Math.floor(u8.byteLength / 2);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = v.getInt16(i * 2, true) / 32768;
+  return out;
+}
+function rms(samples) {
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / (samples.length || 1));
+}
+async function ensureWorklet(ctx) {
+  if (!workletUrl)
+    workletUrl = URL.createObjectURL(new Blob([WORKLET_SRC], {type: "application/javascript"}));
+  await ctx.audioWorklet.addModule(workletUrl);
+}
+
+/* ---------- 统一的发送 / 播放入口 ---------- */
+function sendPcmFrame(seq, u8) {
+  if (!ws || ws.readyState !== 1) return;
+  try {
+    if (binAudio) {
+      const frame = new ArrayBuffer(3 + u8.byteLength);
+      const v = new DataView(frame);
+      v.setUint8(0, BIN_MAGIC);
+      v.setUint16(1, seq & 0xffff, false);        // 大端
+      new Uint8Array(frame, 3).set(u8);
+      ws.send(frame);
+    } else {
+      ws.send(JSON.stringify({type: "audio", seq, data: bytesToB64(u8)}));
+    }
+  } catch (_) {}
+}
+function feedPlay(id, seq, pcmBuf) {
+  if (!inVoice) return;
+  const gain = peerGain[id] === undefined ? 1 : peerGain[id];
+  try {
+    const s = pcmToFloat(new Uint8Array(pcmBuf));
+    const lvl = Math.min(100, Math.round(rms(s) * 320));
+    $("peerMeter").style.width = lvl + "%";
+    $("peerVal").textContent = lvl;
+    if (workletOk && playbackNode)
+      playbackNode.port.postMessage(
+        {type: "frame", id, seq, pcm: pcmBuf, gain}, [pcmBuf]);
+    else
+      playLegacy(id, s);
+  } catch (_) {}
+}
+function onBinaryFrame(buf) {
+  if (!inVoice || buf.byteLength < 9) return;
+  const v = new DataView(buf);
+  if (v.getUint8(0) !== BIN_MAGIC) return;
+  const from = v.getUint32(1, false), seq = v.getUint16(5, false);
+  lastAudioTs[from] = Date.now();
+  feedPlay(from, seq, buf.slice(7));
+}
+function onAudioFrame(from, data, seq = -1) {
+  if (!inVoice || !data) return;
+  lastAudioTs[from] = Date.now();
+  try {
+    const bin = atob(data);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    feedPlay(from, seq, u8.buffer);
+  } catch (_) { /* 忽略损坏帧 */ }
+}
+
+/* ---------- 回退: 旧浏览器用单 Context 的 ScriptProcessor ---------- */
+function getLegacyPlay(id) {
+  if (!legacyPlay[id]) {
+    const gain = audioCtx.createGain();
+    gain.gain.value = peerGain[id] === undefined ? 1 : peerGain[id];
+    gain.connect(audioCtx.destination);
+    legacyPlay[id] = {gain, next: 0};
+  }
+  return legacyPlay[id];
+}
+function playLegacy(id, samples) {
+  const pb = getLegacyPlay(id), ctx = audioCtx;
+  if (ctx.state === "suspended") ctx.resume();
+  const buf = ctx.createBuffer(1, samples.length, SR);
+  buf.copyToChannel(samples, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.connect(pb.gain);
+  const now = ctx.currentTime;
+  if (pb.next < now + 0.01) pb.next = now + 0.01;
+  if (pb.next > now + 0.16) pb.next = now + 0.04;   // 积压按 160ms 有界
+  src.start(pb.next);
+  pb.next += buf.duration;
+}
+
+function updateVoiceState() {
+  const n = Object.keys(lastAudioTs).filter(
+    id => Date.now() - lastAudioTs[id] < 1500).length;
+  const el = $("peerState");
+  if (!inVoice) { el.textContent = "语音状态: 未加入"; return; }
+  el.textContent = "语音状态: " + (ws && ws.readyState === 1
+    ? "✅ 已连接 · wss 中继 · " + (n ? n + " 人正在说话" : "待机")
+    : "⚠️ 连接已断开, 正在自动重连…");
+}
+setInterval(updateVoiceState, 800);
+
+/* 成员音量: 每个其他成员一个 0~200% 滑块, 只改本机增益, 不动音频帧 */
+function setPeerGain(id, value) {
+  peerGain[id] = value;
+  if (workletOk && playbackNode)
+    playbackNode.port.postMessage({type: "gain", id, v: value});
+  else if (legacyPlay[id])
+    legacyPlay[id].gain.gain.value = value;
+}
+function rebuildVolumePanel(members) {
+  const panel = $("volumePanel");
+  panel.innerHTML = "";
+  const others = members.filter(m => m.id !== myId);
+  if (!others.length) { panel.style.display = "none"; return; }
+  panel.style.display = "block";
+  const title = document.createElement("span");
+  title.textContent = "成员音量(只影响本机收听)：";
+  title.style.marginRight = "10px";
+  panel.appendChild(title);
+  others.forEach(m => {
+    const wrap = document.createElement("span");
+    wrap.style.cssText = "display:inline-flex;align-items:center;gap:5px;margin-right:16px";
+    const name = document.createElement("span");
+    name.textContent = m.nickname;
+    const range = document.createElement("input");
+    range.type = "range"; range.min = "0"; range.max = "200";
+    range.value = String(Math.round((peerGain[m.id] === undefined ? 1 : peerGain[m.id]) * 100));
+    range.style.width = "88px";
+    const val = document.createElement("span");
+    val.style.width = "34px";
+    val.textContent = range.value + "%";
+    range.oninput = () => {
+      val.textContent = range.value + "%";
+      setPeerGain(m.id, Number(range.value) / 100);
+    };
+    wrap.append(name, range, val);
+    panel.appendChild(wrap);
+  });
+}
+
+function onVoiceList(members) {
+  const el = $("voiceList");
+  el.innerHTML = "";
+  if (!members.length) { el.textContent = "语音通话未开启"; }
+  else members.forEach(m => {
+    const s = document.createElement("span");
+    s.className = "vmember";
+    s.textContent = "🔊 " + m.nickname + (m.id === myId ? "(我)" : "");
+    el.appendChild(s);
+  });
+  // 清理已离开成员的播放端(同一 Context 内只删对应说话人的增益与队列)
+  Object.keys(lastAudioTs).forEach(id => {
+    if (!members.some(m => m.id === Number(id))) {
+      delete lastAudioTs[id]; delete peerGain[id];
+      if (workletOk && playbackNode)
+        playbackNode.port.postMessage({type: "remove", id: Number(id)});
+      if (legacyPlay[id]) {
+        try { legacyPlay[id].gain.disconnect(); } catch (_) {}
+        delete legacyPlay[id];
+      }
+    }
+  });
+  rebuildVolumePanel(members);
+}
+
+async function startVoice() {
+  if (inVoice) return;
+  if (!ws || ws.readyState !== 1) { addSys("请先进入聊天室"); return; }
+  const Ctx = ensureCtx();
+  if (!Ctx) { addSys("当前环境不支持 Web Audio, 无法语音"); return; }
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true,
+               autoGainControl: true, channelCount: 1, sampleRate: SR }
+    });
+  } catch (e) {
+    addSys("无法使用麦克风: " + e.message);
+    return;
+  }
+  try {
+    // 整个页面唯一的 AudioContext, 8kHz: Worklet 内 sampleRate 与 PCM 对齐,
+    // 不需要手写重采样, 且只有一个音频渲染线程
+    audioCtx = new Ctx({sampleRate: SR});
+    if (audioCtx.state === "suspended") await audioCtx.resume();
+    workletOk = !!(audioCtx.audioWorklet && window.AudioWorkletNode);
+    if (workletOk) {
+      try { await ensureWorklet(audioCtx); }
+      catch (err) { workletOk = false; addSys("AudioWorklet 不可用, 已回退兼容模式"); }
+    }
+    micSrc = audioCtx.createMediaStreamSource(localStream);
+    if (workletOk) {
+      captureNode = new AudioWorkletNode(audioCtx, "chatroom-capture",
+        {numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]});
+      playbackNode = new AudioWorkletNode(audioCtx, "chatroom-playback",
+        {numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]});
+      micSrc.connect(captureNode);
+      captureNode.connect(audioCtx.destination);   // 输出静音, 仅用于驱动 process
+      playbackNode.connect(audioCtx.destination);
+      captureNode.port.onmessage = e => {
+        const d = e.data;
+        const lvl = Math.min(100, Math.round(d.level / 32768 * 320));
+        $("micMeter").style.width = lvl + "%";
+        $("micVal").textContent = lvl;
+        if (d.silent) return;                     // VAD 静音帧不发送
+        sendPcmFrame(d.seq, new Uint8Array(d.pcm));
+      };
+    } else {
+      // 旧浏览器回退: 仍是单 Context, 只是采集改回 ScriptProcessor(主线程)
+      legacyProc = audioCtx.createScriptProcessor(FRAME_LEN, 1, 1);
+      legacySilent = audioCtx.createGain();
+      legacySilent.gain.value = 0;
+      micSrc.connect(legacyProc);
+      legacyProc.connect(legacySilent);
+      legacySilent.connect(audioCtx.destination);
+      legacyProc.onaudioprocess = e => {
+        if (!inVoice || !ws || ws.readyState !== 1 || muted) return;
+        const ch = e.inputBuffer.getChannelData(0);
+        const lvl = Math.min(100, Math.round(rms(ch) * 320));
+        $("micMeter").style.width = lvl + "%";
+        $("micVal").textContent = lvl;
+        if (rms(ch) < 0.002) return;
+        const bytes = new Uint8Array(ch.length * 2);
+        const v = new DataView(bytes.buffer);
+        for (let i = 0; i < ch.length; i++) {
+          let s = ch[i]; s = s < -1 ? -1 : (s > 1 ? 1 : s);
+          v.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+        }
+        sendPcmFrame(++txSeq & 0xffff, bytes);
+      };
+    }
+  } catch (e) {
+    if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+    try { if (audioCtx) audioCtx.close(); } catch (_) {}
+    audioCtx = micSrc = captureNode = playbackNode = legacyProc = legacySilent = null;
+    workletOk = false;
+    addSys("音频采集初始化失败: " + e.message);
+    return;
+  }
+  inVoice = true;
+  $("voiceDiag").style.display = "flex";
+  ws.send(JSON.stringify({type: "voice_join"}));
+  $("voiceJoin").style.display = "none";
+  $("voiceMute").style.display = "inline-block";
+  $("voiceLeave").style.display = "inline-block";
+  addSys("你已加入语音通话(语音经服务器中继; 请戴耳机)");
+  updateVoiceState();
+}
+$("voiceJoin").onclick = startVoice;
+
+function stopVoice() {
+  inVoice = false;
+  try { if (captureNode) { captureNode.port.onmessage = null; captureNode.disconnect(); } } catch (_) {}
+  try { if (legacyProc) { legacyProc.onaudioprocess = null; legacyProc.disconnect(); } } catch (_) {}
+  try { if (legacySilent) legacySilent.disconnect(); } catch (_) {}
+  try { if (micSrc) micSrc.disconnect(); } catch (_) {}
+  try { if (playbackNode) playbackNode.disconnect(); } catch (_) {}
+  try { if (audioCtx) audioCtx.close(); } catch (_) {}
+  audioCtx = micSrc = captureNode = playbackNode = legacyProc = legacySilent = null;
+  workletOk = false;
+  Object.keys(legacyPlay).forEach(id => delete legacyPlay[id]);
+  Object.keys(lastAudioTs).forEach(id => delete lastAudioTs[id]);
+  Object.keys(peerGain).forEach(id => delete peerGain[id]);
+  if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+}
+function resetVoiceUI() {
+  muted = false;
+  $("voiceMute").textContent = "静音";
+  $("voiceJoin").style.display = "inline-block";
+  $("voiceMute").style.display = "none";
+  $("voiceLeave").style.display = "none";
+  $("voiceDiag").style.display = "none";
+  $("volumePanel").style.display = "none";
+  $("micMeter").style.width = "0%"; $("peerMeter").style.width = "0%";
+  $("micVal").textContent = "0"; $("peerVal").textContent = "0";
+  updateVoiceState();
+}
+$("voiceLeave").onclick = () => {
+  stopVoice();
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: "voice_leave"}));
+  resetVoiceUI();
+  addSys("你已退出语音通话");
+};
+$("voiceMute").onclick = () => {
+  muted = !muted;
+  $("voiceMute").textContent = muted ? "取消静音" : "静音";
+  // 静音在采集端生效, 不发帧, 接收端自然识别为停顿
+  if (captureNode) captureNode.port.postMessage({type: "mute", value: muted});
+};
+// 扬声器自检: 把本地麦克风直接接到输出, 能听到自己=扬声器正常
+$("voiceTest").onclick = async () => {
+  try {
+    const Ctx = ensureCtx();
+    let stream = localStream;
+    if (!stream) stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    const ctx = new Ctx();
+    const src = ctx.createMediaStreamSource(stream);
+    src.connect(ctx.destination);
+    addSys("🔈 测试音已开启 3 秒 —— 戴耳机应能听到自己的声音");
+    setTimeout(() => {
+      try { src.disconnect(); ctx.close(); } catch (_) {}
+      if (!localStream) stream.getTracks().forEach(t => t.stop());
+      addSys("测试音结束。听到了=扬声器正常; 没听到=检查系统输出设备");
+    }, 3000);
+  } catch (e) {
+    addSys("扬声器测试失败: " + e.message);
+  }
+};
+
+/* 在线更新: 网页版本身由服务端下发, 打开即最新; 这里显示服务端发布的
+   桌面客户端版本, 并给出下载入口(同一端口 /update/*, 走 HTTPS)。
+   下载改为带进度、大小与 SHA-256 双重校验: 校验不通过不落盘, 避免把
+   被网关截断的坏 exe 保存下来后无法运行。 */
+(function () {
+  fetch("/update/version.json", {cache: "no-store"})
+    .then(r => r.ok ? r.json() : null)
+    .then(m => {
+      if (!m || !m.version || !m.file) return;
+      const tip = $("updateTip");
+      tip.textContent = "桌面客户端 v" + m.version + " · ";
+      const a = document.createElement("a");
+      a.textContent = m.size ? `下载(${(m.size / 1048576).toFixed(1)}MB)` : "下载";
+      a.href = "/update/" + encodeURIComponent(m.file);
+      a.download = m.file;
+      a.addEventListener("click", async ev => {
+        ev.preventDefault();
+        if (a.dataset.busy) return;
+        a.dataset.busy = "1";
+        const label = a.textContent;
+        try {
+          const resp = await fetch(a.href, {cache: "no-store"});
+          if (!resp.ok) throw new Error("服务器返回 HTTP " + resp.status);
+          const total = Number(resp.headers.get("Content-Length")) || m.size || 0;
+          const reader = resp.body.getReader();
+          const chunks = [];
+          let got = 0, last = 0;
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            got += value.length;
+            if (Date.now() - last > 200) {
+              last = Date.now();
+              a.textContent = total
+                ? `下载中 ${Math.floor(got * 100 / total)}%`
+                : `下载中 ${(got / 1048576).toFixed(1)}MB`;
+            }
+          }
+          if (m.size && got !== m.size)
+            throw new Error(`大小不符(收到 ${got} 字节, 应为 ${m.size})`);
+          const buf = await new Blob(chunks).arrayBuffer();
+          if (m.sha256) {
+            if (!(window.crypto && crypto.subtle))
+              throw new Error("当前页面非 HTTPS, 无法校验文件完整性");
+            const digest = await crypto.subtle.digest("SHA-256", buf);
+            const hex = Array.from(new Uint8Array(digest))
+              .map(b => b.toString(16).padStart(2, "0")).join("");
+            if (hex !== String(m.sha256).toLowerCase())
+              throw new Error("SHA-256 校验失败, 文件已损坏");
+          }
+          const url = URL.createObjectURL(new Blob([buf], {type: "application/octet-stream"}));
+          const d = document.createElement("a");
+          d.href = url; d.download = m.file;
+          document.body.appendChild(d); d.click(); d.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          a.textContent = label;
+        } catch (err) {
+          a.textContent = label;
+          alert("下载失败: " + err.message + "\n未通过校验的文件不会被保存, 请重试。");
+        } finally {
+          delete a.dataset.busy;
+        }
+      });
+      tip.appendChild(a);
+      tip.style.display = "inline";
+    })
+    .catch(() => {});
+})();
+</script>
+</body>
+</html>

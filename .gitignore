@@ -1,0 +1,19 @@
+# 本地配置与聊天记录(含口令, 切勿提交)
+native_client_config.json
+chat_history_*.jsonl
+chat.db
+
+# 构建产物与更新包
+*.exe
+*.exe.bak
+*.new
+*.o
+build/
+dist/
+update/
+update.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
