@@ -3,9 +3,9 @@
 """客户端发版: 改版本号 -> 编译 -> 生成 version.json -> 上传 Sealos devbox2 -> 线上校验。
 
 用法:
-  python tools/release.py 1.3.8 "修复 xxx"          # 正式发布到你的服务器
-  python tools/release.py 1.3.8 "测试" --dry-run    # 只在临时目录编译并生成清单, 不碰线上和 working tree
-  python tools/release.py 1.3.8 "测试" --no-upload  # 更新本地工程(源码/update)但不发布到线上
+  python tools/release.py 1.4.2 "修复 xxx"          # 正式发布到你的服务器
+  python tools/release.py 1.4.2 "测试" --dry-run    # 只在临时目录编译并生成清单, 不碰线上和 working tree
+  python tools/release.py 1.4.2 "测试" --no-upload  # 更新本地工程(源码/update)但不发布到线上
 """
 import argparse
 import hashlib
@@ -21,10 +21,10 @@ from datetime import date
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 轻量聊天室-工程
 WS = os.path.dirname(ROOT)
-# 以下默认值指向当前使用的 Sealos devbox2；换服务器时可用同名环境变量覆盖（LIGHTCHAT_KEY 支持绝对路径）
+# 部署目标全部走环境变量, 仓库内不写死服务器地址（LIGHTCHAT_KEY 支持绝对路径）
 KEY = os.environ.get("LIGHTCHAT_KEY", "~/.ssh/id_ed25519")
 SSH_HOST = os.environ.get("LIGHTCHAT_SSH_HOST", "your-ssh-host.example.com")
-SSH_PORT = os.environ.get("LIGHTCHAT_SSH_PORT", "2233")
+SSH_PORT = os.environ.get("LIGHTCHAT_SSH_PORT", "22")
 SSH_USER = os.environ.get("LIGHTCHAT_SSH_USER", "devbox")
 REMOTE_UPDATE = os.environ.get("LIGHTCHAT_REMOTE_UPDATE", "project/update")
 PUBLIC_BASE = os.environ.get("LIGHTCHAT_PUBLIC_BASE", "https://your-server.example.com")
@@ -58,7 +58,7 @@ def remote_py(script):
 
 def semver_tuple(v):
     if not re.fullmatch(r"\d+\.\d+\.\d+", v):
-        raise SystemExit(f"版本号必须形如 1.3.8，当前: {v!r}")
+        raise SystemExit(f"版本号必须形如 1.4.2，当前: {v!r}")
     return tuple(int(x) for x in v.split("."))
 
 
@@ -122,7 +122,7 @@ def write_manifest(path, manifest):
 
 
 def deploy(exe_path, manifest_path):
-    """上传 exe 与清单到 devbox2 的 ~/project/update/，先备份再原子替换。"""
+    """上传 exe 与清单到远端 update 目录，先备份再原子替换。"""
     # 1) 上传到 ASCII 临时名，避免 Windows/SSH 中文文件名转义问题
     for local, tmp in ((exe_path, ".incoming.exe"), (manifest_path, ".incoming.json")):
         local_posix = os.path.abspath(local).replace("\\", "/")
@@ -173,7 +173,7 @@ def verify(manifest):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("version", nargs="?", help="新版本号, 例如 1.3.8")
+    ap.add_argument("version", nargs="?", help="新版本号, 例如 1.4.2")
     ap.add_argument("notes", nargs="?", help="更新说明(写入 version.json 的 notes)")
     ap.add_argument("--dry-run", action="store_true", help="只临时编译，不改工程/不发布")
     ap.add_argument("--no-upload", action="store_true", help="更新本地工程但不发布")
@@ -195,7 +195,9 @@ def main():
     if not args.version or not args.notes:
         ap.error("需要提供 version 和 notes（或使用 --deploy-only）")
 
-    src = os.path.join(ROOT, "source")
+    src = os.path.join(ROOT, "client")
+    if not os.path.isdir(src):
+        src = os.path.join(ROOT, "source")  # 兼容本地工程的 source/ 布局
     cur = read_version(src)
     if semver_tuple(args.version) <= semver_tuple(cur):
         raise SystemExit(f"新版本 {args.version} 必须大于当前版本 {cur}")

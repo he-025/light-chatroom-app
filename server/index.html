@@ -817,7 +817,7 @@ $("export").onclick = () => {
 
 /* ---------- 语音通话(经 wss 中继, 跨网稳定) ----------
    优化要点:
-   - 全页面只有一个 AudioContext(8kHz), 采集与播放都跑在 AudioWorklet 的
+   - 全页面只有一个 AudioContext(48kHz), 采集与播放都跑在 AudioWorklet 的
      音频渲染线程上, 不再被主线程 UI 阻塞, 也不再为每个说话人开一个 Context。
    - 抖动缓冲与播放排程统一放在 Worklet 内, 用 sample clock(currentFrame)
      计时; 主线程只做"收到帧 -> postMessage(transfer ArrayBuffer)"。
@@ -1292,7 +1292,7 @@ async function startVoice() {
     return;
   }
   try {
-    // 整个页面唯一的 AudioContext, 8kHz: Worklet 内 sampleRate 与 PCM 对齐,
+    // 整个页面唯一的 AudioContext, 48kHz: Worklet 内 sampleRate 与 Opus 对齐,
     // 不需要手写重采样, 且只有一个音频渲染线程
     audioCtx = new Ctx({sampleRate: SR});
     if (audioCtx.state === "suspended") await audioCtx.resume();

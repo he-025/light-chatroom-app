@@ -12,7 +12,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WS = os.path.dirname(ROOT)
-KEY = os.environ.get("LIGHTCHAT_SSH_KEY", "~/.ssh/id_ed25519")
+KEY = os.environ.get("LIGHTCHAT_KEY", "~/.ssh/id_ed25519")
 SSH_HOST = os.environ.get("LIGHTCHAT_SSH_HOST", "your-ssh-host.example.com")
 SSH_PORT = os.environ.get("LIGHTCHAT_SSH_PORT", "22")
 SSH_USER = os.environ.get("LIGHTCHAT_SSH_USER", "devbox")
