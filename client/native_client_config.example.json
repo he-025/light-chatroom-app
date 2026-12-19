@@ -1,0 +1,9 @@
+{
+  "server": "",
+  "nickname": "",
+  "room": "大厅",
+  "password": "",
+  "vad_threshold": 0.5,
+  "vad_hangover_ms": 200,
+  "agc_target_rms": 4000.0
+}

@@ -42,14 +42,15 @@
 #include <cmath>
 #include <malloc.h>
 #include <opus/opus.h>
+#include <rnnoise.h>
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
 
-static const char* CLIENT_VERSION = "1.4.1";
+static const char* CLIENT_VERSION = "1.5.0";
 static const wchar_t* APP_TITLE = L"轻量多人聊天室 · 原生客户端";
-static const char* UA_CLIENT = "LightChatroomNative/1.4.1";
+static const char* UA_CLIENT = "LightChatroomNative/1.5.0";
 static const char* UA_UPDATER = "LightChatroomUpdater/1.0";
 
 static const int SR = 48000;         // 采样率(Opus/RNNoise 原生 48kHz)
@@ -443,6 +444,30 @@ static std::wstring exe_path() {
 static std::wstring config_path() { return exe_dir() + L"\\native_client_config.json"; }
 
 struct ConfigData { std::wstring server, nickname, room, password; };
+
+// 采集端 DSP 可调参数: 写在 native_client_config.json, 退出语音再重新加入即生效(无需重启)
+// 非法/越界值一律钳到允许范围, 避免手改配置把语音搞坏。
+struct DspConfig {
+    float vadThreshold = 0.5f;    // RNNoise 语音概率阈值, 0~1(越大越保守)
+    int   hangoverMs   = 200;     // VAD 挂尾时长(ms), 0~1000(20ms/帧)
+    float agcTargetRms = 4000.0f; // AGC 目标 RMS, 500~20000(留软限幅余量)
+};
+static int dsp_hangover_frames(int ms) { return ms / 20; }
+static DspConfig load_dsp_config() {
+    DspConfig d;
+    HANDLE f = CreateFileW(config_path().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return d;
+    DWORD sz = GetFileSize(f, nullptr);
+    if (sz == INVALID_FILE_SIZE || sz > 1024 * 1024) { CloseHandle(f); return d; }
+    std::string data(sz, '\0');
+    DWORD rd = 0; ReadFile(f, data.data(), sz, &rd, nullptr); CloseHandle(f);
+    data.resize(rd);
+    double v;
+    if (json_get_number(data, "vad_threshold", v))  d.vadThreshold  = (float)std::min(1.0, std::max(0.0, v));
+    if (json_get_number(data, "vad_hangover_ms", v)) d.hangoverMs   = (int)std::min(1000.0, std::max(0.0, v));
+    if (json_get_number(data, "agc_target_rms", v))  d.agcTargetRms = (float)std::min(20000.0, std::max(500.0, v));
+    return d;
+}
 static std::wstring normalize_server(const std::wstring& s) {
     std::wstring t = wtrim(s);
     // 首次启动不预填服务器: 空地址必须由用户手动输入, 不再回落到默认域名
@@ -468,10 +493,21 @@ static ConfigData load_config() {
     return c;
 }
 static void save_config(const std::wstring& server, const std::wstring& nick, const std::wstring& room, const std::wstring& pwd) {
+    // 整体覆写, 必须把 DSP 字段一并写回, 否则用户手调的参数会在加入房间时被抹掉。
+    // 从文件读现值(而非内存 dsp): 用户可能刚改了配置还没热重载, 不能被旧值覆盖回去。
+    DspConfig dsp = load_dsp_config();
     std::string out = "{\"server\": "; out += json_quote(narrow(server));
     out += ", \"nickname\": "; out += json_quote(narrow(nick));
     out += ", \"room\": "; out += json_quote(narrow(room));
-    out += ", \"password\": "; out += json_quote(narrow(pwd)); out += "}";
+    out += ", \"password\": "; out += json_quote(narrow(pwd));
+    char num[64];
+    snprintf(num, sizeof(num), "%.4f", (double)dsp.vadThreshold);
+    out += ", \"vad_threshold\": "; out += num;
+    snprintf(num, sizeof(num), "%d", dsp.hangoverMs);
+    out += ", \"vad_hangover_ms\": "; out += num;
+    snprintf(num, sizeof(num), "%.1f", (double)dsp.agcTargetRms);
+    out += ", \"agc_target_rms\": "; out += num;
+    out += "}";
     HANDLE f = CreateFileW(config_path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD wr = 0; WriteFile(f, out.data(), (DWORD)out.size(), &wr, nullptr); CloseHandle(f);
@@ -952,6 +988,13 @@ public:
     std::mutex audioMu;
     std::unordered_map<int, std::unique_ptr<SpeakerRing>> speakerBufs;
     OpusEncoder* opusEnc = nullptr;  // 仅 waveInProc(持 audioMu)使用
+    // 采集端 DSP 状态(仅 waveInProc 持 audioMu 时访问):
+    // 80Hz 高通 -> RNNoise 降噪/VAD -> AGC 自动增益 -> 软限幅
+    DspConfig dsp;  // 启动时加载, 每次 start_audio 热重载; 仅 waveInProc 持 audioMu 时读
+    float hpfPrevIn = 0.0f, hpfPrevOut = 0.0f;
+    DenoiseState* rnnoiseSt = nullptr;
+    float agcGain = 1.0f;   // AGC 当前增益, 缓慢跟踪目标响度
+    int vadHangover = 0;    // VAD 挂尾帧数, 防句尾被切
     std::unordered_map<int, OpusDecoder*> opusDecs;  // 每说话人一个, audioMu 保护
     std::unordered_map<int, float> speakerGain;
 
@@ -985,6 +1028,7 @@ public:
 
         ConfigData c = load_config();
         cfgServer = c.server; cfgNick = c.nickname; cfgRoom = c.room; cfgPwd = c.password;
+        dsp = load_dsp_config();
 
         WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -1280,12 +1324,67 @@ public:
         if (app->in_voice.load() && !app->muted.load()) {
             int n = (int)(hdr->dwBytesRecorded / 2);
             const int16_t* s = (const int16_t*)hdr->lpData;
-            bool sound = false;
-            for (int i = 0; i < n; i++) if (s[i] < -100 || s[i] > 100) { sound = true; break; }
-            if (sound && n == CAP_FRAME && app->useOpus.load() && app->opusEnc) {
+            if (n == CAP_FRAME && app->useOpus.load() && app->opusEnc) {
+                // 编码前 DSP 链: 高通 -> RNNoise 降噪/VAD -> AGC -> 软限幅
+                // 每一帧都喂 RNNoise(含静音帧): 其 GRU 状态与噪声底噪估计依赖连续帧,
+                // 断帧会让静音->说话的首帧吃字/爆音, 噪声模型也学不到当前底噪。
+                float buf[CAP_FRAME];
+                const float alpha = 0.9896f;  // 一阶高通系数 @48kHz, 截止约 80Hz
+                for (int i = 0; i < CAP_FRAME; i++) {
+                    float x = (float)s[i];
+                    float y = alpha * (app->hpfPrevOut + x - app->hpfPrevIn);
+                    app->hpfPrevIn = x; app->hpfPrevOut = y;
+                    buf[i] = y;
+                }
+                // RNNoise: 固定 480 采样/次, 两次覆盖 960 采样; 返回语音概率, 取平均
+                float vad = 1.0f;
+                if (app->rnnoiseSt) {
+                    float v1 = rnnoise_process_frame(app->rnnoiseSt, buf, buf);
+                    float v2 = rnnoise_process_frame(app->rnnoiseSt, buf + 480, buf + 480);
+                    vad = (v1 + v2) * 0.5f;
+                } else {
+                    // 降级(降噪器创建失败): 仅用能量门限, 不阻断语音
+                    bool sound = false;
+                    for (int i = 0; i < n; i++) if (s[i] < -100 || s[i] > 100) { sound = true; break; }
+                    vad = sound ? 1.0f : 0.0f;
+                }
+                float vadTh = app->dsp.vadThreshold;
+                if (vad > vadTh) app->vadHangover = dsp_hangover_frames(app->dsp.hangoverMs);  // 说话中: 刷新挂尾
+                else if (app->vadHangover > 0) app->vadHangover--;
+                if (app->vadHangover == 0 && vad <= vadTh) {
+                    // 非语音段: RNNoise 状态已推进, 仅不发送(键盘/底噪不再触发)
+                    if (app->waveInActive.load()) {
+                        hdr->dwBytesRecorded = 0;
+                        waveInAddBuffer(h, hdr, sizeof(WAVEHDR));
+                    }
+                    return;
+                }
+                // AGC: 放在降噪之后, 只对要发送的语音帧按 RMS 缓慢拉响度,
+                // 避免底噪被一起放大、噪声估计随增益漂移; 增益钳在 0.25~4 倍
+                double sumSq = 0.0;
+                for (int i = 0; i < CAP_FRAME; i++) sumSq += (double)buf[i] * buf[i];
+                float rms = (float)sqrt(sumSq / CAP_FRAME);
+                if (rms > 200.0f) {
+                    float want = app->dsp.agcTargetRms / rms;  // 目标 RMS 留足软限幅余量
+                    if (want < 0.25f) want = 0.25f;
+                    if (want > 4.0f) want = 4.0f;
+                    app->agcGain += (want - app->agcGain) * 0.05f;  // 时间常数约 400ms, 完全收敛约 1.2s
+                }
+                for (int i = 0; i < CAP_FRAME; i++) buf[i] *= app->agcGain;
+                // 软限幅: 24000 以下直通, 以上 tanh 平滑压缩, 峰值不超 32767
+                int16_t dsp[CAP_FRAME];
+                for (int i = 0; i < CAP_FRAME; i++) {
+                    float y = buf[i];
+                    float a = y < 0 ? -y : y;
+                    if (a > 24000.0f) {
+                        float c = 24000.0f + 8767.0f * tanhf((a - 24000.0f) / 8767.0f);
+                        y = y < 0 ? -c : c;
+                    }
+                    dsp[i] = (int16_t)y;
+                }
                 // Opus 编码后发送: [0xA2][seq:2B 大端][opus包]
                 unsigned char packet[512];
-                int plen = opus_encode(app->opusEnc, s, CAP_FRAME, packet, (opus_int32)sizeof(packet));
+                int plen = opus_encode(app->opusEnc, dsp, CAP_FRAME, packet, (opus_int32)sizeof(packet));
                 if (plen > 0) {
                     uint16_t seq = app->txSeq.fetch_add(1) & 0xFFFF;
                     std::string frame;
@@ -1335,6 +1434,8 @@ public:
         memcpy(hdr->lpData, mixed, OUT_BLOCK * 2);
     }
     bool start_audio() {
+        // 每次加入语音时重读 DSP 配置: 改配置文件后退出语音再进即生效, 无需重启客户端
+        dsp = load_dsp_config();
         if (!opusEnc) {
             int err = 0;
             opusEnc = opus_encoder_create(SR, 1, OPUS_APPLICATION_VOIP, &err);
@@ -1345,6 +1446,7 @@ public:
             opus_encoder_ctl(opusEnc, OPUS_SET_DTX(1));             // 静音段极小包
             opus_encoder_ctl(opusEnc, OPUS_SET_COMPLEXITY(5));
         }
+        if (!rnnoiseSt) rnnoiseSt = rnnoise_create(nullptr);  // 失败则跳过降噪, 不阻断语音
         WAVEFORMATEX fmt{};
         fmt.wFormatTag = WAVE_FORMAT_PCM; fmt.nChannels = 1; fmt.nSamplesPerSec = SR;
         fmt.wBitsPerSample = 16; fmt.nBlockAlign = 2; fmt.nAvgBytesPerSec = SR * 2; fmt.cbSize = 0;
@@ -1399,6 +1501,8 @@ public:
         for (auto& kv : opusDecs) if (kv.second) opus_decoder_destroy(kv.second);
         opusDecs.clear();
         if (opusEnc) { opus_encoder_destroy(opusEnc); opusEnc = nullptr; }
+        if (rnnoiseSt) { rnnoise_destroy(rnnoiseSt); rnnoiseSt = nullptr; }
+        agcGain = 1.0f; vadHangover = 0; hpfPrevIn = hpfPrevOut = 0.0f;
     }
     void on_voice_join_clicked() {
         if (!joined.load() || in_voice.load()) return;
