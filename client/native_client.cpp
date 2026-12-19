@@ -40,15 +40,16 @@
 #include <algorithm>
 #include <functional>
 #include <cmath>
+#include <malloc.h>
 #include <opus/opus.h>
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
 
-static const char* CLIENT_VERSION = "1.4.0";
+static const char* CLIENT_VERSION = "1.4.1";
 static const wchar_t* APP_TITLE = L"轻量多人聊天室 · 原生客户端";
-static const char* UA_CLIENT = "LightChatroomNative/1.4.0";
+static const char* UA_CLIENT = "LightChatroomNative/1.4.1";
 static const char* UA_UPDATER = "LightChatroomUpdater/1.0";
 
 static const int SR = 48000;         // 采样率(Opus/RNNoise 原生 48kHz)
@@ -791,7 +792,7 @@ enum CtrlId {
     IDC_CHAT_VOICE_JOIN, IDC_CHAT_MUTE, IDC_CHAT_LEAVE, IDC_CHAT_VSTATUS,
     IDC_CHAT_VLIST, IDC_CHAT_MESSAGES, IDC_CHAT_INPUT, IDC_CHAT_SEND,
     IDC_CHAT_EXPORT, IDC_CHAT_CHECK, IDC_LBL_STATUS2, IDC_LBL_UPDATE2,
-    IDC_VOL_PANEL, IDC_CHAT_VOLUME, IDC_VOL_RESET
+    IDC_VOL_PANEL, IDC_CHAT_VOLUME, IDC_VOL_RESET, IDC_CHAT_EXITROOM
 };
 static const UINT WM_APP_EVENT = WM_APP + 1;
 static const UINT_PTR TIMER_SILENT_UPDATE = 1;
@@ -894,6 +895,7 @@ public:
     // chat controls
     HWND hVoiceJoin = nullptr, hVoiceMute = nullptr, hVoiceLeave = nullptr, hVStatus = nullptr, hVList = nullptr;
     HWND hVolTitle = nullptr, hVolBtn = nullptr;
+    HWND hExitRoom = nullptr;
     HWND hMessages = nullptr, hInput = nullptr, hSend = nullptr, hExport = nullptr, hCheck2 = nullptr;
     HWND hStatus2 = nullptr, hUpd2 = nullptr;
     std::vector<HWND> loginCtrls, chatCtrls;
@@ -926,12 +928,17 @@ public:
     std::deque<OutMsg> sendQueue;
     std::mutex wsHandleMu;
     HINTERNET activeWs = nullptr;
+    HINTERNET netSession = nullptr;  // 进程内复用的 WinHTTP 会话: 每轮进出房间不再 WinHttpOpen/Close
+                                     // (系统每次开关会话会残留事件句柄, 反复进出会累积)
     std::atomic<long long> lastRxMs{0}; // 最近收到服务端帧的时间(steady_clock 毫秒)
     int myId = 0;
     std::vector<VMember> voiceMembers;
     std::wstring wsUrl;
+    std::vector<char> wsRxBuf;      // 跨连接复用64KB接收缓冲, 避免反复进出房间堆碎片累积
+    std::string wsAccum;
     bool everJoined = false;
     int reconnectAttempts = 0;
+    std::atomic<bool> leavingRoom{false};  // 主动退出房间: 抑制 ws_loop 结束时的断线事件
 
     // audio
     std::atomic<bool> in_voice{false};
@@ -963,6 +970,7 @@ public:
     ~ClientApp() {
         if (hwnd) KillTimer(hwnd, TIMER_SILENT_UPDATE);
         shutdown_net_audio();
+        if (netSession) { WinHttpCloseHandle(netSession); netSession = nullptr; }
         if (hFont) DeleteObject(hFont);
         if (hFontTitle) DeleteObject(hFontTitle);
     }
@@ -1052,6 +1060,7 @@ public:
         EnableWindow(hVoiceMute, FALSE); EnableWindow(hVoiceLeave, FALSE);
         hVStatus = mk_label(L"语音未开启", 250, 16, 238, 24, true, SS_LEFT, IDC_CHAT_VSTATUS);
         hVolBtn = mk_button(L"成员音量 (0)", IDC_CHAT_VOLUME, 500, 10, 130, 30, true);
+        hExitRoom = mk_button(L"退出房间", IDC_CHAT_EXITROOM, 640, 10, 100, 30, true);
         hVList = mk_label(L"语音成员：无", 12, 46, 720, 24, true, SS_LEFT, IDC_CHAT_VLIST);
         hVolTitle = mk_label(L"成员音量：暂无其他语音成员，点上方「成员音量」可单独调节", 12, 74, 720, 24, true, SS_LEFT, IDC_VOL_PANEL);
         // 音量滑块已移到独立面板, 聊天区不再被动态控件覆盖
@@ -1214,7 +1223,8 @@ public:
         // 口令验证通过前只保存其他字段与旧口令
         save_config(serverText, nickText, roomText, cfgPwd);
         set_status(L"连接中...");
-        everJoined = false; reconnectAttempts = 0;
+        everJoined = false; reconnectAttempts = 0; leavingRoom = false;
+        useBinary = false; useOpus = false;
         wantConnected = true; running = true; joined = false;
         if (wsThread.joinable()) wsThread.join();
         wsThread = std::thread([this]() { ws_loop(); });
@@ -1385,7 +1395,7 @@ public:
         // 设备关闭后不会再产生回调; 且 fill_output 持有 audioMu 期间不会走到这里释放缓冲。
         std::lock_guard<std::mutex> lk(audioMu);
         inBufs.clear(); outBufs.clear(); inHdrs.clear(); outHdrs.clear();
-        speakerBufs.clear();
+        speakerBufs.clear(); speakerGain.clear();
         for (auto& kv : opusDecs) if (kv.second) opus_decoder_destroy(kv.second);
         opusDecs.clear();
         if (opusEnc) { opus_encoder_destroy(opusEnc); opusEnc = nullptr; }
@@ -1708,7 +1718,7 @@ public:
     void post_append(const std::wstring& s) { UiEvent* ev = new UiEvent(); ev->type = UiEvent::APPEND; ev->s = s; post(ev); }
     void post_disconnected() { UiEvent* ev = new UiEvent(); ev->type = UiEvent::DISCONNECTED; post(ev); }
 
-    struct WsConn { HINTERNET hSession = nullptr, hConnect = nullptr, hRequest = nullptr, hWs = nullptr; };
+    struct WsConn { HINTERNET hConnect = nullptr, hRequest = nullptr, hWs = nullptr; };
     static bool ws_send_text(WsConn& c, const std::string& data) {
         if (!c.hWs) return false;
         return WinHttpWebSocketSend(c.hWs, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (PVOID)data.data(), (DWORD)data.size()) == ERROR_SUCCESS;
@@ -1721,7 +1731,6 @@ public:
         }
         if (c.hRequest) { WinHttpCloseHandle(c.hRequest); c.hRequest = nullptr; }
         if (c.hConnect) { WinHttpCloseHandle(c.hConnect); c.hConnect = nullptr; }
-        if (c.hSession) { WinHttpCloseHandle(c.hSession); c.hSession = nullptr; }
     }
     // 看门狗判定半开后调用: 关闭 WebSocket 句柄, 让阻塞中的 WinHttpWebSocketReceive
     // 立即返回, 从而走已有的断线重连流程; 与 shutdown_net_audio 共用 wsHandleMu 防止重复关闭。
@@ -1736,11 +1745,13 @@ public:
         std::string url = narrow(url_w);
         bool secure = false; std::wstring host, path; INTERNET_PORT port = 0;
         if (!parse_http_url(url, secure, host, port, path)) { err = L"地址格式错误"; return false; }
-        c.hSession = WinHttpOpen(widen(UA_CLIENT).c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        if (!c.hSession) c.hSession = WinHttpOpen(widen(UA_CLIENT).c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        if (!c.hSession) { err = L"无法初始化网络"; return false; }
-        WinHttpSetTimeouts(c.hSession, 10000, 10000, 15000, 15000);
-        c.hConnect = WinHttpConnect(c.hSession, host.c_str(), port, 0);
+        if (!netSession) {
+            netSession = WinHttpOpen(widen(UA_CLIENT).c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (!netSession) netSession = WinHttpOpen(widen(UA_CLIENT).c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (!netSession) { err = L"无法初始化网络"; return false; }
+            WinHttpSetTimeouts(netSession, 10000, 10000, 15000, 15000);
+        }
+        c.hConnect = WinHttpConnect(netSession, host.c_str(), port, 0);
         if (!c.hConnect) { err = L"无法连接服务器"; ws_close(c); return false; }
         c.hRequest = WinHttpOpenRequest(c.hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
         if (!c.hRequest) { err = L"无法创建请求"; ws_close(c); return false; }
@@ -1833,8 +1844,10 @@ public:
                     }
                 }
             });
-            std::vector<char> buf(64 * 1024);
-            std::string accum;
+            if (wsRxBuf.size() < 64 * 1024) wsRxBuf.resize(64 * 1024);
+            std::vector<char>& buf = wsRxBuf;
+            std::string& accum = wsAccum;
+            accum.clear();
             bool accumBinary = false;
             while (sendOk && running.load() && wantConnected.load()) {
                 DWORD bytes = 0;
@@ -1889,7 +1902,8 @@ public:
             running = true;
         }
         running = false; wantConnected = false; joined = false;
-        post_disconnected();
+        // 主动点击「退出房间」时 UI 自己已复位, 不再投递断线事件(否则会误清空重新进入的会话)
+        if (!leavingRoom.load()) post_disconnected();
     }
     void push_pcm(int speaker, const int16_t* samples, size_t count, int seq) {
         if (!in_voice.load() || count == 0) return;
@@ -2034,6 +2048,10 @@ public:
                         bool found = false; for (auto& m : members) if (m.id == it->first) { found = true; break; }
                         if (!found) it = speakerGain.erase(it); else ++it;
                     }
+                    for (auto it = opusDecs.begin(); it != opusDecs.end();) {
+                        bool found = false; for (auto& m : members) if (m.id == it->first) { found = true; break; }
+                        if (!found) { if (it->second) opus_decoder_destroy(it->second); it = opusDecs.erase(it); } else ++it;
+                    }
                 }
                 UiEvent* ev = new UiEvent(); ev->type = UiEvent::VOICE_LIST; ev->members = std::move(members); post(ev);
                 return;
@@ -2161,6 +2179,46 @@ public:
         }
     }
 
+    void on_exit_room_clicked() {
+        if (!everJoined && !running.load() && !joined.load()) { show_login(); return; }
+        leavingRoom = true;
+        // 断开 WebSocket 并释放语音设备/缓冲; wsThread 在此 join 退出, 不残留后台线程
+        shutdown_net_audio();
+        myId = 0; everJoined = false; reconnectAttempts = 0; useBinary = false; useOpus = false; txSeq.store(0);
+        muted = false;
+        // 主动释放队列/缓冲容量, 避免反复进出房间或语音后常驻内存升高
+        { std::lock_guard<std::mutex> lk(sendMu); std::deque<OutMsg>().swap(sendQueue); }
+        {
+            std::lock_guard<std::mutex> lk(audioMu);
+            std::unordered_map<int, std::unique_ptr<SpeakerRing>>().swap(speakerBufs);
+            std::unordered_map<int, float>().swap(speakerGain);
+        }
+        SetWindowTextW(hVStatus, L"语音未开启");
+        SetWindowTextW(hVList, L"语音成员：无");
+        SetWindowTextW(hVoiceMute, L"静音");
+        EnableWindow(hVoiceJoin, TRUE); EnableWindow(hVoiceMute, FALSE); EnableWindow(hVoiceLeave, FALSE);
+        reset_volume_panel();
+        std::vector<VMember>().swap(voiceMembers);
+        // 清空本次会话的消息显示与文本缓冲
+        std::deque<std::wstring>().swap(msgLines);
+        if (hMessages) {
+            SetWindowTextW(hMessages, L"");
+            SendMessageW(hMessages, EM_EMPTYUNDOBUFFER, 0, 0);
+        }
+        // 登录框保留本次输入(与下次启动的回填一致), 方便直接改房间号重新进入
+        cfgServer = joinServer; cfgNick = joinNick; cfgRoom = joinRoom; cfgPwd = joinPwd;
+        SetWindowTextW(hServer, cfgServer.c_str());
+        SetWindowTextW(hNick, cfgNick.c_str());
+        SetWindowTextW(hRoom, cfgRoom.c_str());
+        SetWindowTextW(hPwd, cfgPwd.c_str());
+        set_status(L"未连接");
+        show_login();
+        leavingRoom = false;
+        // 退出房间后把已释放的堆页归还系统, 避免反复进出后常驻内存抬升
+        _heapmin();
+        HeapCompact(GetProcessHeap(), 0);
+    }
+
     void shutdown_net_audio() {
         wantConnected = false; running = false; joined = false;
         sendCv.notify_all();
@@ -2199,6 +2257,7 @@ public:
                     case IDC_CHAT_MUTE: app->on_voice_mute_clicked(); return 0;
                     case IDC_CHAT_LEAVE: app->on_voice_leave_clicked(); return 0;
                     case IDC_CHAT_VOLUME: app->open_volume_panel(); return 0;
+                    case IDC_CHAT_EXITROOM: app->on_exit_room_clicked(); return 0;
                 }
                 return 0;
             }

@@ -3,119 +3,620 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eef1f7">
+<link rel="icon" href="data:,">
 <title>轻量多人聊天室</title>
+<script>
+/* 首屏前套用主题, 避免闪白 (只读 localStorage / 系统偏好) */
+(function () {
+  var t = "light";
+  try {
+    t = localStorage.getItem("lightweight_chat_theme");
+    if (t !== "light" && t !== "dark")
+      t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  } catch (_) {}
+  document.documentElement.dataset.theme = t;
+  var m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.content = t === "dark" ? "#0a0a14" : "#eef1f7";
+})();
+</script>
 <style>
+  /* ============================================================
+     液态玻璃 · H5 高配版 (真透镜 + 三通道色散 / 明暗双主题)
+     ------------------------------------------------------------
+     结构遵循 liquid-glass 模板约定:
+       .glass 容器 (position:relative; isolation:isolate)
+         ::before 背后层 → backdrop-filter var(--lg-lens-f, blur+saturate+brightness)
+         ::after  本体层 → tint 渐变 + 指针镜面高光 + 多层 inset 高光/边缘亮线
+       元素本体即内容层, 永远清晰; 参数全部走 --lg-*/--lg- 变量
+     档位: 磨砂档全端可用; 真透镜档仅 Chromium 且桌面宽度 (>=720px) 时由 JS 探测后注入,
+           失败/移动端自动留在磨砂档; 折射只作用于 #app 一块主玻璃。
+     降级: prefers-reduced-transparency → 实底; prefers-reduced-motion → 停动效
+     ============================================================ */
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: "Microsoft YaHei", sans-serif; background: #f0f2f5;
-         display: flex; justify-content: center; height: 100vh; }
-  #app { width: min(760px, 100%); display: flex; flex-direction: column;
-         background: #fff; box-shadow: 0 0 24px rgba(0,0,0,.08); }
-  header { padding: 14px 18px; background: #2f6fed; color: #fff;
-           display: flex; justify-content: space-between; align-items: center; }
-  header h1 { font-size: 18px; }
-  #status { font-size: 13px; opacity: .9; }
-  #updateTip { font-size: 12px; opacity: .92; }
-  #updateTip a { color: #fff; text-decoration: underline; }
-  #login { padding: 22px; display: flex; flex-direction: column; gap: 12px; }
-  #login input { padding: 11px 12px; font-size: 15px; border: 1px solid #d5dbe5;
-                 border-radius: 8px; }
-  #login .hint { font-size: 12px; color: #8a93a5; line-height: 1.5; margin-top: -4px; }
-  #login button, #send, #export { border: 0; border-radius: 8px; cursor: pointer;
-                 background: #2f6fed; color: #fff; font-size: 15px; }
-  #login button { padding: 12px; }
+
+  /* ---------- 浅色主题 (默认) ---------- */
+  :root, :root[data-theme="light"] {
+    color-scheme: light;
+    /* 液态玻璃参数 */
+    --lg-frost-blur: 12px;      /* 磨砂模糊半径, 安全区 6~12px */
+    --lg-sat: 1.75;             /* 透过色彩饱和增益 1.4~1.8 */
+    --lg-bright: 1.06;          /* 轻微提亮 1.0~1.1 */
+    --lg-tint: linear-gradient(160deg, rgba(255,255,255,.66) 0%, rgba(255,255,255,.52) 42%, rgba(255,255,255,.60) 100%);
+    --lg-rim: rgba(255,255,255,.98);
+    --lg-rim-top: #fff;
+    --lg-rim-bot: rgba(255,255,255,.55);
+    --lg-shadow: 0 26px 60px -26px rgba(52,64,96,.45), 0 4px 14px -6px rgba(52,64,96,.18);
+    --lg-text: #1b2537;
+    --lg-sub: rgba(27,37,55,.80);
+    --lg-sub-2: #4c5a74;
+    --lg-hl: rgba(255,255,255,.34);   /* 指针跟随镜面高光 */
+    --page-bg: #eef1f7;
+    --wall:
+      radial-gradient(52% 44% at 10% 6%, #ffb3c7 0%, rgba(255,179,199,0) 64%),
+      radial-gradient(46% 40% at 90% 14%, #8fb6ff 0%, rgba(143,182,255,0) 62%),
+      radial-gradient(50% 46% at 76% 90%, #ffd98a 0%, rgba(255,217,138,0) 62%),
+      radial-gradient(40% 38% at 16% 82%, #86e9ff 0%, rgba(134,233,255,0) 64%),
+      linear-gradient(165deg, #f6f8fd 0%, #e7eef9 70%);
+    --grain-opacity: .20;
+    --dot-color: rgba(40,60,110,.13);
+    --blob-1: radial-gradient(circle at 40% 40%, #6a9bff, #3b6ff5 60%, transparent 72%);
+    --blob-2: radial-gradient(circle at 55% 40%, #5fe3f0, #18c2d8 62%, transparent 74%);
+    --blob-3: radial-gradient(circle at 50% 50%, #b09cff, #7c6cf0 64%, transparent 76%);
+    --blob-4: radial-gradient(circle at 50% 50%, #ffa3c0, #ff6f9f 62%, transparent 74%);
+    --blob-op: .85;
+    /* 品牌与语义色 (沿用 exe 图标蓝青渐变; 承载白字的渐变止于深蓝, 对比度 ≥4.5:1) */
+    --accent: #2b67e8;
+    --accent-deep: #1b5fd6;
+    --link: #1852c9;
+    --grad: linear-gradient(135deg, #2b67e8 0%, #1b5fd6 100%);
+    --danger: #a82a30;
+    --amber: #9a5b00;
+    /* 组件表面 */
+    --hairline: rgba(38, 70, 120, .08);
+    --sheen: rgba(255, 255, 255, .62);
+    --ctrl-line: rgba(43, 103, 232, .16);
+    --ghost-line: rgba(43, 103, 232, .20);
+    --field-bg: rgba(255, 255, 255, .62);
+    --field-line: rgba(38, 70, 120, .14);
+    --field-focus: rgba(255, 255, 255, .92);
+    --field-focus-line: rgba(43, 103, 232, .55);
+    --focus-ring: rgba(43, 103, 232, .34);
+    --strip-bg: linear-gradient(180deg, rgba(255, 255, 255, .42), rgba(255, 255, 255, .20));
+    --panel-bg: rgba(255, 255, 255, .26);
+    --pill-bg: rgba(255, 255, 255, .48);
+    --chip-bg: rgba(43, 103, 232, .10);
+    --chip-fg: #1b5fd6;
+    --chip-line: rgba(43, 103, 232, .18);
+    --chip-mute-bg: rgba(38, 70, 120, .07);
+    --chip-mute-fg: #5f6c85;
+    --ghost-bg: rgba(255, 255, 255, .70);
+    --bubble-bg: linear-gradient(160deg, rgba(255, 255, 255, .90), rgba(255, 255, 255, .68));
+    --bubble-line: rgba(255, 255, 255, .92);
+    --sys-bg: rgba(255, 255, 255, .46);
+    --sys-line: rgba(255, 255, 255, .60);
+    --meter-track: rgba(38, 70, 120, .10);
+    --scroll: rgba(43, 103, 232, .28);
+    --danger-bg: rgba(214, 64, 69, .12);
+    --danger-line: rgba(214, 64, 69, .26);
+    --amber-bg: rgba(255, 255, 255, .70);
+    --amber-line: rgba(168, 100, 0, .24);
+    --avatar-line: rgba(255, 255, 255, .85);
+    --solid-panel: #fff;
+    --bubble-solid: #eef3fb;
+    --solid-strip: #f4f7fc;
+    --panel-solid: #f4f7fc;
+    --sys-solid: #f7f9fd;
+    --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --radius-card: 28px;
+  }
+
+  /* ---------- 深色主题 ---------- */
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    /* 深色玻璃: 烟熏暗 tint 压住背景亮色团, 保证白字在任意色团上都 ≥4.5:1 */
+    --lg-tint: linear-gradient(160deg, rgba(13, 14, 28, .60) 0%, rgba(13, 14, 28, .44) 42%, rgba(13, 14, 28, .56) 100%);
+    --lg-rim: rgba(255,255,255,.42);
+    --lg-rim-top: rgba(255,255,255,.64);
+    --lg-rim-bot: rgba(255,255,255,.20);
+    --lg-shadow: 0 34px 90px -30px rgba(0,0,0,.80), 0 8px 22px -10px rgba(0,0,0,.55);
+    --lg-text: #f4f6ff;
+    --lg-sub: rgba(244,246,255,.84);
+    --lg-sub-2: rgba(244,246,255,.68);
+    --lg-hl: rgba(255,255,255,.15);
+    --page-bg: #0a0a14;
+    --wall:
+      radial-gradient(52% 44% at 10% 6%, #ff5c8a 0%, rgba(255,92,138,0) 62%),
+      radial-gradient(46% 40% at 90% 14%, #3d7dff 0%, rgba(61,125,255,0) 60%),
+      radial-gradient(50% 46% at 76% 90%, #ffb03a 0%, rgba(255,176,58,0) 60%),
+      radial-gradient(40% 38% at 16% 82%, #00d4ff 0%, rgba(0,212,255,0) 62%),
+      linear-gradient(165deg, #1b1033 0%, #0a0a14 68%);
+    --grain-opacity: .16;
+    --dot-color: rgba(255,255,255,.16);
+    --blob-1: radial-gradient(circle at 40% 40%, #4f7dff, #2b4fe0 60%, transparent 72%);
+    --blob-2: radial-gradient(circle at 55% 40%, #22d3ee, #0891b2 62%, transparent 74%);
+    --blob-3: radial-gradient(circle at 50% 50%, #a78bfa, #7c3aed 64%, transparent 76%);
+    --blob-4: radial-gradient(circle at 50% 50%, #ff6b9d, #ff2d78 62%, transparent 74%);
+    --blob-op: .72;
+    --link: #9cc0ff;
+    --danger: #ff9a9c;
+    --amber: #ffd08a;
+    --hairline: rgba(255, 255, 255, .09);
+    --sheen: rgba(255, 255, 255, .22);
+    --ctrl-line: rgba(255, 255, 255, .18);
+    --ghost-line: rgba(255, 255, 255, .18);
+    --field-bg: rgba(10, 12, 24, .46);
+    --field-line: rgba(255, 255, 255, .16);
+    --field-focus: rgba(10, 12, 24, .58);
+    --field-focus-line: rgba(124, 166, 255, .62);
+    --focus-ring: rgba(124, 166, 255, .38);
+    --strip-bg: linear-gradient(180deg, rgba(16, 18, 34, .44), rgba(16, 18, 34, .20));
+    --panel-bg: rgba(10, 12, 24, .34);
+    --pill-bg: rgba(12, 14, 28, .42);
+    --chip-bg: rgba(96, 165, 250, .22);
+    --chip-fg: #c4dcff;
+    --chip-line: rgba(147, 197, 253, .34);
+    --chip-mute-bg: rgba(255, 255, 255, .07);
+    --chip-mute-fg: rgba(244, 246, 255, .60);
+    --ghost-bg: rgba(12, 14, 28, .48);
+    --bubble-bg: linear-gradient(160deg, rgba(34, 38, 64, .66), rgba(22, 25, 44, .44));
+    --bubble-line: rgba(255, 255, 255, .20);
+    --sys-bg: rgba(10, 12, 24, .42);
+    --sys-line: rgba(255, 255, 255, .14);
+    --meter-track: rgba(255, 255, 255, .12);
+    --scroll: rgba(255, 255, 255, .26);
+    --danger-bg: rgba(255, 99, 105, .22);
+    --danger-line: rgba(255, 99, 105, .34);
+    --amber-bg: rgba(12, 14, 28, .48);
+    --amber-line: rgba(255, 208, 138, .34);
+    --avatar-line: rgba(255, 255, 255, .35);
+    --solid-panel: #151524;
+    --bubble-solid: #232744;
+    --solid-strip: #181829;
+    --panel-solid: #1a1a2c;
+    --sys-solid: #1c1c30;
+  }
+
+  html, body { height: 100%; }
+  body {
+    font-family: var(--font);
+    color: var(--lg-text);
+    background: var(--page-bg);
+    display: flex;
+    justify-content: center;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- 背景墙: 点阵+颗粒 (高频细节) + 漂浮色团, 是折射/磨砂的"显影液" ---------- */
+  .scene { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 0; background: var(--wall); overflow: hidden; pointer-events: none; }
+  .scene::before {
+    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; opacity: var(--grain-opacity);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+    mix-blend-mode: overlay;
+  }
+  .scene::after {
+    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0;
+    background-image: radial-gradient(circle, var(--dot-color) 1.1px, transparent 1.2px);
+    background-size: 22px 22px;
+  }
+  .blob { position: absolute; border-radius: 50%; filter: blur(30px); opacity: var(--blob-op);
+          animation: drift 16s ease-in-out infinite alternate; will-change: transform; }
+  .blob-1 { width: 38vw; height: 38vw; min-width: 300px; min-height: 300px; left: -8vw; top: -10vh; background: var(--blob-1); }
+  .blob-2 { width: 34vw; height: 34vw; min-width: 280px; min-height: 280px; right: -6vw; top: 16vh; background: var(--blob-2); animation-duration: 12s; animation-delay: -4s; }
+  .blob-3 { width: 30vw; height: 30vw; min-width: 250px; min-height: 250px; left: 16vw; bottom: -14vh; background: var(--blob-3); animation-duration: 20s; animation-delay: -8s; }
+  .blob-4 { width: 24vw; height: 24vw; min-width: 210px; min-height: 210px; right: 14vw; bottom: 4vh; background: var(--blob-4); opacity: calc(var(--blob-op) * .82); animation-duration: 15s; animation-delay: -6s; }
+  @keyframes drift {
+    0%   { transform: translate(0, 0) scale(1); }
+    50%  { transform: translate(5vw, 3vh) scale(1.1); }
+    100% { transform: translate(-3vw, -2vh) scale(.96); }
+  }
+  @media (prefers-reduced-motion: reduce) { .blob { animation: none; } }
+
+  /* ---------- 液态玻璃: 伪元素双层 (模板结构约定, 勿改) ---------- */
+  .glass { position: relative; isolation: isolate; --mx: 30%; --my: 18%; }
+  .glass::before {
+    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -2; border-radius: inherit; pointer-events: none;
+    backdrop-filter: var(--lg-lens-f, blur(var(--lg-frost-blur))) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+    -webkit-backdrop-filter: var(--lg-lens-f, blur(var(--lg-frost-blur))) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+  }
+  .glass::after {
+    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+    background:
+      radial-gradient(200px 150px at var(--mx) var(--my), var(--lg-hl), transparent 72%),
+      var(--lg-tint);
+    box-shadow:
+      inset 0 0 0 1px var(--lg-rim),
+      inset 0 1px 0 0 var(--lg-rim-top),
+      inset 0 -1px 0 0 var(--lg-rim-bot),
+      inset 0 -22px 34px -26px rgba(255,255,255,.26),
+      inset 0 14px 28px -24px rgba(0,0,0,.08),
+      var(--lg-shadow);
+  }
+
+  /* ---------- 玻璃主面板 ---------- */
+  #app {
+    position: relative; z-index: 1;
+    width: 100%; max-width: 760px;
+    display: flex; flex-direction: column; min-height: 0;
+    margin: 16px 12px;
+    border-radius: var(--radius-card);
+  }
+
+  /* ---------- 顶栏 ---------- */
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 10px 12px; flex-wrap: wrap;
+    padding: 16px 22px 14px;
+    box-shadow: 0 1px 0 var(--hairline);
+  }
+  header h1 {
+    display: flex; align-items: center; gap: 10px; flex: none;
+    font-size: 17px; font-weight: 700; letter-spacing: .4px; color: var(--lg-text); white-space: nowrap;
+  }
+  /* 品牌标: 蓝青渐变圆角块 + 三道白色声波竖条 (纯 CSS, 对应 exe 图标) */
+  header h1::before {
+    content: ""; flex: none; width: 30px; height: 30px; border-radius: 10px;
+    background:
+      linear-gradient(#fff, #fff) 7.5px 10.5px / 2.5px 9px no-repeat,
+      linear-gradient(#fff, #fff) 13.75px 7.5px / 2.5px 15px no-repeat,
+      linear-gradient(#fff, #fff) 20px 12px / 2.5px 7px no-repeat,
+      linear-gradient(135deg, #2b67e8 0%, #1b5fd6 58%, #1b9bd6 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 8px 18px -8px rgba(43, 103, 232, .7);
+  }
+  .hmeta { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  #status {
+    font-size: 12.5px; color: var(--lg-sub); padding: 6px 12px; border-radius: 999px;
+    background: var(--pill-bg);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--ctrl-line), 0 4px 10px -8px rgba(30, 58, 120, .35);
+    max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #updateTip { font-size: 12px; color: var(--lg-sub); white-space: nowrap; }
+  #updateTip a { color: var(--link); font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--ghost-line); padding-bottom: 1px; }
+  #updateTip a:hover { border-bottom-color: var(--link); }
+  .icon-btn {
+    width: 32px; height: 32px; flex: none; border: 0; border-radius: 50%; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--lg-text); font-size: 15px; line-height: 1; font-family: inherit;
+    background: var(--pill-bg);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--ctrl-line), 0 4px 10px -8px rgba(30, 58, 120, .35);
+    transition: transform .15s, background .15s;
+  }
+  .icon-btn:hover { transform: translateY(-1px); background: var(--ghost-bg); }
+  .icon-btn::before { content: "☾"; }
+  :root[data-theme="dark"] .icon-btn::before { content: "☀"; }
+
+  /* ---------- 按钮通用 ---------- */
+  button { font: inherit; }
+  #joinBtn, #send, #export, #voicebar button, .eye {
+    border: 0; cursor: pointer; font-family: inherit;
+    transition: transform .15s, box-shadow .15s, background .15s, opacity .15s;
+  }
+  #joinBtn, #send, #voiceJoin {
+    background: var(--grad); color: #fff; font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), 0 10px 22px -12px rgba(27, 95, 214, .80);
+  }
+  #joinBtn:hover, #send:hover, #voiceJoin:hover {
+    transform: translateY(-1px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .40), 0 16px 28px -12px rgba(27, 95, 214, .85);
+  }
+  #joinBtn:active, #send:active, #voiceJoin:active { transform: translateY(0) scale(.98); }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  #login input:focus-visible, #text:focus-visible { outline: 2px solid transparent; outline-offset: 2px; }
+
+  /* ---------- 登录 ---------- */
+  #login {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    gap: 12px; padding: 24px 28px 34px;
+  }
+  .login-head { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 8px; text-align: center; width: 100%; max-width: 380px; }
+  .login-mark {
+    width: 60px; height: 60px; border-radius: 19px; margin-bottom: 6px;
+    background:
+      linear-gradient(#fff, #fff) 17.5px 22px / 4.5px 16px no-repeat,
+      linear-gradient(#fff, #fff) 27.75px 13px / 4.5px 32px no-repeat,
+      linear-gradient(#fff, #fff) 38px 23px / 4.5px 14px no-repeat,
+      linear-gradient(135deg, #2b67e8 0%, #1b5fd6 56%, #1b9bd6 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), inset 0 0 0 1px rgba(255, 255, 255, .25), 0 16px 30px -12px rgba(43, 103, 232, .75);
+  }
+  .login-head h2 { font-size: 22px; font-weight: 700; letter-spacing: .5px; color: var(--lg-text); }
+  .login-head p { font-size: 12.5px; color: var(--lg-sub-2); line-height: 1.5; }
+  #login .field {
+    position: relative; display: flex; align-items: center;
+    width: 100%; max-width: 380px; height: 50px; border-radius: 15px;
+    background: var(--field-bg);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--field-line), 0 1px 2px rgba(30, 58, 120, .04);
+    transition: box-shadow .18s, background .18s;
+  }
+  #login .field:focus-within {
+    background: var(--field-focus);
+    box-shadow: 0 0 0 4px var(--focus-ring), inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--field-focus-line);
+  }
+  .field-ico { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 100%; flex: none; color: var(--lg-sub-2); pointer-events: none; }
+  #login input {
+    flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; outline: none;
+    font: inherit; font-size: 15px; color: var(--lg-text); padding: 0 8px 0 0;
+  }
+  #login input::placeholder { color: var(--lg-sub-2); }
+  #login input:-webkit-autofill { -webkit-text-fill-color: var(--lg-text); transition: background-color 99999s ease-out; }
+  .eye {
+    flex: none; height: 32px; margin-right: 8px; padding: 0 11px; border-radius: 999px;
+    background: var(--pill-bg); color: var(--lg-sub); font-size: 12px;
+    box-shadow: inset 0 0 0 1px var(--ctrl-line);
+  }
+  .eye:hover { background: var(--ghost-bg); color: var(--lg-text); }
+  #joinBtn { width: 100%; max-width: 380px; height: 50px; border-radius: 15px; font-size: 15.5px; margin-top: 6px; }
+  #loginErr { color: var(--danger); font-size: 13px; text-align: center; min-height: 18px; width: 100%; max-width: 380px; }
+
+  /* ---------- 聊天 ---------- */
   #chat { display: none; flex: 1; flex-direction: column; min-height: 0; }
-  #messages { flex: 1; overflow-y: auto; padding: 16px 18px; }
-  .msg { margin-bottom: 12px; max-width: 78%; }
-  .msg .meta { font-size: 12px; color: #8a93a5; margin-bottom: 3px; }
-  .msg .bubble { display: inline-block; padding: 8px 12px; border-radius: 12px;
-                 background: #eef1f6; font-size: 15px; line-height: 1.45;
-                 word-break: break-word; white-space: pre-wrap; }
-  .msg.me { margin-left: auto; text-align: right; }
-  .msg.me .bubble { background: #2f6fed; color: #fff; text-align: left; }
-  .sys { text-align: center; color: #9aa3b2; font-size: 12px; margin: 10px 0; }
-  #bar { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #e5e9f0; }
-  #text { flex: 1; padding: 11px 12px; font-size: 15px;
-          border: 1px solid #d5dbe5; border-radius: 8px; }
-  #send { padding: 0 20px; }
-  #export { padding: 0 14px; background: #eef1f6; color: #2f6fed; }
-  /* 语音通话面板 */
-  #voicebar { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
-              background: #f7f9fc; border-bottom: 1px solid #e5e9f0;
-              font-size: 13px; flex-wrap: wrap; }
-  #voicebar button { border: 0; border-radius: 6px; cursor: pointer;
-                     padding: 6px 12px; font-size: 13px; }
-  #voiceJoin { background: #2f6fed; color: #fff; }
-  #voiceMute { background: #eef1f6; color: #2f6fed; display: none; }
-  #voiceLeave { background: #e84545; color: #fff; display: none; }
-  .vmember { background: #e3ecff; color: #2f6fed; border-radius: 10px;
-             padding: 2px 10px; }
-  .vmember.muted { background: #eef1f6; color: #9aa3b2; }
-  #voiceTest { background: #ff9800; color: #fff; }
+
+  /* 语音工具条 */
+  #voicebar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 22px;
+    background: var(--strip-bg);
+    box-shadow: inset 0 1px 0 var(--sheen), 0 1px 0 var(--hairline);
+    font-size: 13px;
+  }
+  #voicebar button { padding: 8px 15px; font-size: 13px; border-radius: 999px; font-weight: 600; }
+  #voiceMute {
+    display: none; background: var(--ghost-bg); color: var(--link);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line), 0 6px 14px -12px rgba(30, 58, 120, .5);
+  }
+  #voiceLeave {
+    display: none; background: var(--danger-bg); color: var(--danger);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--danger-line);
+  }
+  #voiceTest {
+    background: var(--amber-bg); color: var(--amber);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--amber-line);
+  }
+  #exitRoom {
+    margin-left: auto;
+    background: var(--ghost-bg); color: var(--lg-sub-2);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line);
+  }
+  #exitRoom:hover { transform: translateY(-1px); color: var(--danger); }
+  #voiceMute:hover, #voiceLeave:hover, #voiceTest:hover { transform: translateY(-1px); }
+  #voiceJoin:active, #voiceMute:active, #voiceLeave:active, #voiceTest:active, #exitRoom:active { transform: translateY(0) scale(.97); }
+  #voiceList { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--lg-sub-2); font-size: 12.5px; margin-left: 2px; }
+  .vmember {
+    display: inline-flex; align-items: center; background: var(--chip-bg); color: var(--chip-fg);
+    border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 600;
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line);
+    transition: box-shadow .25s, background .25s, transform .25s;
+  }
+  .vmember.muted { background: var(--chip-mute-bg); color: var(--chip-mute-fg); box-shadow: inset 0 0 0 1px var(--ctrl-line); }
+  .vmember.speaking {
+    transform: translateY(-1px);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line), 0 0 0 3px rgba(43, 103, 232, .22), 0 0 16px rgba(43, 103, 232, .45);
+    animation: speak 1.1s ease-in-out infinite;
+  }
+  @keyframes speak {
+    50% { box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line), 0 0 0 4px rgba(43, 103, 232, .12), 0 0 22px rgba(43, 103, 232, .55); }
+  }
+
   /* 语音诊断面板 */
-  #voiceDiag { display: none; padding: 8px 12px; background: #fafbfc;
-               border-bottom: 1px solid #e5e9f0; font-size: 12px;
-               color: #5a6478; flex-direction: column; gap: 6px; }
+  #voiceDiag {
+    display: none; flex-direction: column; gap: 6px;
+    padding: 10px 22px; background: var(--panel-bg);
+    box-shadow: 0 1px 0 var(--hairline);
+    font-size: 12px; color: var(--lg-sub);
+  }
   .diagrow { display: flex; align-items: center; gap: 8px; }
-  .diagrow .lbl { width: 74px; flex-shrink: 0; }
-  .meter { flex: 1; height: 8px; background: #e5e9f0; border-radius: 4px;
-           overflow: hidden; }
-  .meter > i { display: block; height: 100%; width: 0%;
-               background: #2f6fed; transition: width .1s; }
-  .meter.out > i { background: #4caf50; }
-  .diagval { width: 40px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
-  #peerState { font-size: 12px; color: #8a93a5; }
+  .diagrow .lbl { width: 78px; flex: none; }
+  .meter { flex: 1; height: 7px; border-radius: 999px; background: var(--meter-track); box-shadow: inset 0 1px 1px rgba(0, 0, 0, .06); overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--grad); box-shadow: 0 0 10px rgba(43, 103, 232, .55); transition: width .1s; }
+  .meter.out > i { background: linear-gradient(90deg, #27b46e, #5fd08f); box-shadow: 0 0 10px rgba(82, 199, 134, .5); }
+  .diagval { width: 40px; flex: none; text-align: right; font-variant-numeric: tabular-nums; color: var(--lg-sub); }
+  #peerState { font-size: 12px; color: var(--lg-sub-2); }
+
+  /* 成员音量面板 */
+  #volumePanel {
+    padding: 10px 22px; background: var(--panel-bg);
+    box-shadow: 0 1px 0 var(--hairline);
+    font-size: 12.5px; color: var(--lg-sub); line-height: 2;
+  }
+  #volumePanel > span:first-child { font-weight: 600; }
+  #volumePanel input[type=range] {
+    -webkit-appearance: none; appearance: none; height: 18px; vertical-align: middle;
+    background: transparent; cursor: pointer;
+  }
+  #volumePanel input[type=range]::-webkit-slider-runnable-track {
+    height: 6px; border-radius: 999px; background: var(--meter-track);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, .12);
+  }
+  #volumePanel input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin-top: -5px;
+    border-radius: 50%; border: 0;
+    background: linear-gradient(135deg, #5b90ff 0%, #2b67e8 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 2px 6px rgba(20, 40, 100, .45);
+  }
+  #volumePanel input[type=range]::-moz-range-track { height: 6px; border-radius: 999px; background: var(--meter-track); }
+  #volumePanel input[type=range]::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--grad); }
+  #volumePanel input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #2b67e8; }
+
+  /* 消息区 (滚动列表内不放 backdrop-filter 玻璃, 气泡用玻璃质感涂装) */
+  #messages {
+    flex: 1; overflow-y: auto; padding: 18px 22px 12px;
+    scrollbar-width: thin; scrollbar-color: var(--scroll) transparent;
+  }
+  #messages::-webkit-scrollbar { width: 8px; }
+  #messages::-webkit-scrollbar-track { background: transparent; }
+  #messages::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+  .msg { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; max-width: 78%; }
+  .msg.me { margin-left: auto; flex-direction: row-reverse; }
+  .avatar {
+    flex: none; width: 34px; height: 34px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 700; color: #fff; user-select: none;
+    background: linear-gradient(140deg, hsl(var(--av-h, 220) 68% 46%), hsl(var(--av-h2, 258) 66% 38%));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 0 0 1px var(--avatar-line), 0 6px 14px -8px rgba(20, 30, 70, .55);
+  }
+  .msg.me .avatar { background: var(--grad); }
+  .msg .body { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+  .msg.me .body { align-items: flex-end; }
+  .msg .meta { font-size: 11.5px; color: var(--lg-sub-2); margin: 2px 4px 4px; letter-spacing: .2px; }
+  .msg .bubble {
+    display: inline-block; padding: 9px 13px; border-radius: 18px 18px 18px 6px;
+    background: var(--bubble-bg);
+    box-shadow: inset 0 0 0 1px var(--bubble-line), inset 0 1px 0 var(--sheen), 0 1px 2px rgba(30, 58, 120, .06), 0 12px 22px -16px rgba(30, 58, 120, .4);
+    color: var(--lg-text); font-size: 15px; line-height: 1.5; text-align: left; word-break: break-word; white-space: pre-wrap;
+  }
+  .msg.me .bubble {
+    border-radius: 18px 18px 6px 18px; background: var(--grad); color: #fff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), inset 0 -10px 18px -14px rgba(0, 0, 0, .25), 0 10px 20px -12px rgba(27, 95, 214, .65);
+  }
+  .sys {
+    width: fit-content; max-width: 90%; margin: 12px auto; padding: 4px 13px; border-radius: 999px;
+    background: var(--sys-bg); box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--sys-line);
+    text-align: center; color: var(--lg-sub-2); font-size: 12px; line-height: 1.5;
+  }
+  .msg, .sys { animation: rise .3s cubic-bezier(.2, .8, .2, 1) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+
+  /* 输入栏 */
+  #bar { display: flex; align-items: center; gap: 8px; padding: 12px 14px 14px; box-shadow: 0 -1px 0 var(--hairline); }
+  #text {
+    flex: 1; min-width: 0; height: 46px; padding: 0 16px; font: inherit; font-size: 15px; color: var(--lg-text);
+    background: var(--field-bg); border: 1px solid var(--field-line); border-radius: 15px;
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 1px 2px rgba(30, 58, 120, .05);
+    outline: none; transition: border-color .18s, box-shadow .18s, background .18s;
+  }
+  #text::placeholder { color: var(--lg-sub-2); }
+  #text:focus { border-color: var(--field-focus-line); background: var(--field-focus); box-shadow: 0 0 0 4px var(--focus-ring), inset 0 1px 0 var(--sheen); }
+  #send { height: 46px; padding: 0 24px; font-size: 15px; border-radius: 15px; }
+  #export {
+    height: 46px; padding: 0 15px; font-size: 13.5px; font-weight: 600; color: var(--link); border-radius: 15px;
+    background: var(--ghost-bg);
+    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--ghost-line), 0 6px 14px -12px rgba(30, 58, 120, .5);
+  }
+  #export:hover { transform: translateY(-1px); background: var(--field-focus); }
+
+  /* ---------- 小屏 ---------- */
+  @media (max-width: 600px) {
+    #app { margin: 0; width: 100%; border-radius: 0; }
+    header { padding: 14px 16px 12px; }
+    header h1 { font-size: 16px; }
+    #voicebar, #voiceDiag, #volumePanel { padding-left: 16px; padding-right: 16px; }
+    #messages { padding: 16px 14px 8px; }
+    #bar { padding: 10px 10px 12px; }
+    #send { padding: 0 16px; }
+    #export { padding: 0 12px; }
+    .msg { max-width: 86%; }
+    #login { padding: 20px 18px 28px; }
+  }
+
+  /* ---------- 无障碍降级 ---------- */
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+    .blob { animation: none; }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    body { background: var(--page-bg); }
+    .scene { background: var(--page-bg); }
+    .scene::before, .scene::after, .blob { display: none; }
+    .glass::before { backdrop-filter: none; -webkit-backdrop-filter: none; }
+    .glass::after { background: var(--solid-panel); box-shadow: var(--lg-shadow), inset 0 0 0 1px var(--hairline); }
+    #voicebar { background: var(--solid-strip); }
+    #voiceDiag, #volumePanel { background: var(--panel-solid); }
+    .msg .bubble { background: var(--bubble-solid); box-shadow: inset 0 0 0 1px var(--hairline), 0 1px 2px rgba(30, 58, 120, .06); }
+    .sys { background: var(--sys-solid); box-shadow: inset 0 0 0 1px var(--hairline); }
+  }
+
+  @media (forced-colors: active) {
+    .glass::after { border: 1px solid CanvasText; }
+    .msg .bubble, .sys, #status, .icon-btn, .eye, .vmember { border: 1px solid CanvasText; }
+    #joinBtn, #send, #voiceJoin { border: 1px solid ButtonText; }
+  }
 </style>
 </head>
 <body>
-<div id="app">
+
+<div class="scene" aria-hidden="true">
+  <div class="blob blob-1"></div>
+  <div class="blob blob-2"></div>
+  <div class="blob blob-3"></div>
+  <div class="blob blob-4"></div>
+</div>
+
+<div id="app" class="glass">
   <header>
     <h1>轻量多人聊天室</h1>
-    <div style="display:flex;align-items:center;gap:14px">
+    <div class="hmeta">
       <span id="updateTip" style="display:none"></span>
-      <span id="status">未连接</span>
+      <span id="status" aria-live="polite">未连接</span>
+      <button id="themeBtn" class="icon-btn" type="button" aria-label="切换明暗主题" title="切换明暗主题"></button>
     </div>
   </header>
 
   <div id="login">
-    <input id="nickname" placeholder="你的昵称" maxlength="20">
-    <input id="room" placeholder="房间名(默认:大厅)" maxlength="20">
-    <input id="password" type="password" placeholder="进入密码" maxlength="30">
-    <button id="joinBtn">进入聊天室</button>
-    <div id="loginErr" style="color:#e84545;font-size:13px;text-align:center"></div>
+    <div class="login-head">
+      <div class="login-mark" aria-hidden="true"></div>
+      <h2>进入聊天室</h2>
+      <p>昵称、房间与聊天记录只保存在这台设备</p>
+    </div>
+    <div class="field">
+      <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg></span>
+      <input id="nickname" aria-label="昵称" placeholder="你的昵称" maxlength="20" autocomplete="off">
+    </div>
+    <div class="field">
+      <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg></span>
+      <input id="room" aria-label="房间名（留空默认大厅）" placeholder="房间名（默认：大厅）" maxlength="20" autocomplete="off">
+    </div>
+    <div class="field">
+      <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg></span>
+      <input id="password" aria-label="进入密码" type="password" placeholder="进入密码" maxlength="30" autocomplete="off">
+      <button type="button" class="eye" id="pwdToggle" aria-label="显示密码" title="显示或隐藏密码">显示</button>
+    </div>
+    <button id="joinBtn" type="button">进入聊天室</button>
+    <div id="loginErr" role="alert"></div>
   </div>
 
   <div id="chat">
     <div id="voicebar">
-      <button id="voiceJoin">🎤 加入语音</button>
-      <button id="voiceMute">静音</button>
-      <button id="voiceLeave">挂断</button>
-      <button id="voiceTest">🔈 测试扬声器</button>
-      <span id="voiceList" style="color:#8a93a5">语音通话未开启</span>
+      <button id="voiceJoin" type="button">🎤 加入语音</button>
+      <button id="voiceMute" type="button">静音</button>
+      <button id="voiceLeave" type="button">挂断</button>
+      <button id="voiceTest" type="button">🔈 测试扬声器</button>
+      <span id="voiceList">语音通话未开启</span>
+      <button id="exitRoom" type="button">退出房间</button>
     </div>
     <div id="voiceDiag">
       <div class="diagrow"><span class="lbl">麦克风音量</span><div class="meter"><i id="micMeter"></i></div><span class="diagval" id="micVal">0</span></div>
       <div class="diagrow"><span class="lbl">收到对方音量</span><div class="meter out"><i id="peerMeter"></i></div><span class="diagval" id="peerVal">0</span></div>
-      <div id="peerState">连接状态: 未连接</div>
+      <div id="peerState">语音状态: 未加入</div>
     </div>
-    <div id="volumePanel" style="display:none;padding:8px 12px;background:#fafbfc;
-         border-bottom:1px solid #e5e9f0;font-size:12px;color:#5a6478"></div>
-    <div id="messages"></div>
+    <div id="volumePanel" style="display:none"></div>
+    <div id="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="聊天消息"></div>
     <div id="bar">
-      <input id="text" placeholder="输入消息,回车发送" maxlength="500">
-      <button id="export">导出记录</button>
-      <button id="send">发送</button>
+      <input id="text" aria-label="输入消息" placeholder="输入消息，回车发送" maxlength="500" autocomplete="off">
+      <button id="export" type="button">导出记录</button>
+      <button id="send" type="button">发送</button>
     </div>
   </div>
 </div>
 
 <script>
+
 let ws = null, myName = "", myRoom = "", myId = 0;
 const log = [];  // 本页消息, 用于导出; 持久化在 localStorage
-/* 聊天记录只存在客户端本机, 按房间分别保存 */
+/* 消息区最多保留的显示行数(与桌面客户端一致): 超出时从头部裁掉最旧的 DOM 节点,
+   否则长会话里每条消息 3 个节点会无限累积, 这是网页版最大的内存增长点 */
+const MAX_LINES = 600;
+/* 聊天记录只存在客户端本机, 按房间分别保存; 内存里缓存一份, 避免每条消息都整段 JSON.parse */
+let historyCache = null;
 const historyKey = () => "chat_history_" + myRoom;
 function storedMessages() {
-  try { return JSON.parse(localStorage.getItem(historyKey()) || "[]"); }
-  catch (e) { return []; }
+  if (historyCache) return historyCache;
+  try { historyCache = JSON.parse(localStorage.getItem(historyKey()) || "[]"); }
+  catch (e) { historyCache = []; }
+  return historyCache;
 }
 function storeMessage(nickname, content, ts) {
   try {
@@ -134,29 +635,57 @@ function buildWsUrl() {
   return `${proto}://${location.host}/ws`;
 }
 
+function trimMessages() {
+  const box = $("messages");
+  while (box.childElementCount > MAX_LINES) box.removeChild(box.firstElementChild);
+}
+function hueOf(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+  return h;
+}
 function addMsg(nickname, content, ts, keep = true) {
+  if ($("chat").style.display !== "flex") return;   // 已退出到登录页: 忽略迟到消息
   log.push(`[${fmt(ts)}] ${nickname}: ${content}`);
   if (log.length > 1000) log.shift();
   if (keep) storeMessage(nickname, content, ts);
   const div = document.createElement("div");
   div.className = "msg" + (nickname === myName ? " me" : "");
-  div.innerHTML = `<div class="meta"></div><span class="bubble"></span>`;
-  div.querySelector(".meta").textContent = `${nickname} · ${fmt(ts)}`;
-  div.querySelector(".bubble").textContent = content;
+  const avatar = document.createElement("span");
+  avatar.className = "avatar";
+  avatar.setAttribute("aria-hidden", "true");
+  const nm = String(nickname || "?").trim() || "?";
+  avatar.textContent = Array.from(nm)[0].toUpperCase();   // 取首字符(emoji 安全)
+  const h = hueOf(nm);
+  avatar.style.setProperty("--av-h", h);
+  avatar.style.setProperty("--av-h2", (h + 38) % 360);
+  const body = document.createElement("div");
+  body.className = "body";
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = `${nickname} · ${fmt(ts)}`;
+  const bubble = document.createElement("span");
+  bubble.className = "bubble";
+  bubble.textContent = content;
+  body.append(meta, bubble);
+  div.append(avatar, body);
   $("messages").appendChild(div);
+  trimMessages();
   $("messages").scrollTop = $("messages").scrollHeight;
 }
 function addSys(content) {
+  if ($("chat").style.display !== "flex") return;   // 已退出到登录页: 忽略迟到系统提示
   const div = document.createElement("div");
   div.className = "sys"; div.textContent = content;
   $("messages").appendChild(div);
+  trimMessages();
   $("messages").scrollTop = $("messages").scrollHeight;
 }
 
 /* ---------- 连接: 单 WSS 通道 + 断线自动重连 ---------- */
 let reconnectTimer = null, reconnectDelay = 1, everJoined = false, historyLoaded = false;
 let binAudio = false;   // welcome 里确认的二进制帧能力
-let opusAudio = false;  // welcome 里确认的 Opus 编码能力(新版服务端+新版桌面端)
+let opusAudio = false;  // welcome 里确认的 Opus(48k/20ms) 能力
 let txSeq = 0;          // 每连接独立序号, 重连后归零
 
 function scheduleReconnect() {
@@ -183,7 +712,7 @@ function openSocket() {
   ws.binaryType = "arraybuffer";   // 二进制音频帧走 ArrayBuffer
   ws.onopen = () => {
     txSeq = 0;
-    // 能力协商: 声明二进制帧 + Opus(仅浏览器支持 WebCodecs 时)。
+    // 能力协商: 声明二进制帧 + Opus(浏览器支持 WebCodecs 时)。
     // 服务端按 cap 分组下发: Opus 帧只给声明 opus 的端, 与新版桌面端互通;
     // 旧服务端忽略 cap.opus, 回退到 PCM 8kHz 二进制帧。
     ws.send(JSON.stringify({type: "join", nickname: myName,
@@ -260,6 +789,7 @@ function openSocket() {
 $("joinBtn").onclick = () => {
   myName = $("nickname").value.trim() || "匿名";
   myRoom = $("room").value.trim() || "大厅";
+  historyCache = null;   // 进入房间时重置历史缓存(按房间重新读取)
   $("loginErr").textContent = "";
   $("status").textContent = "连接中...";
   everJoined = false; historyLoaded = false; reconnectDelay = 1;
@@ -451,13 +981,12 @@ async function ensureWorklet(ctx) {
   await ctx.audioWorklet.addModule(workletUrl);
 }
 
+
 /* ============ Opus 编解码(WebCodecs) — 与新版桌面端 48kHz/20ms 互通 ============
    浏览器原生 AudioEncoder/AudioDecoder('opus') 产出的是裸 Opus 包(RFC6716),
-   已验证与 libopus(桌面端)双向兼容: 本端编码帧可被 libopus 解码, 桌面端
-   带 FEC/DTX 的帧可被本端解码。每个说话人独立 decoder 保持解码状态。 */
+   已验证与 libopus(桌面端)双向兼容。每个说话人独立 decoder 保持解码状态。 */
 let opusEnc = null;                 // AudioEncoder
 const opusDecs = new Map();         // fromId -> AudioDecoder (Opus 解码有状态)
-let opusBusy = false;               // 编码背压: 队列过长时丢最旧, 保证实时性
 const OPUS_CFG_E = {codec: "opus", sampleRate: 48000, numberOfChannels: 1,
                     bitrate: 32000, latencyMode: "realtime"};
 const OPUS_CFG_D = {codec: "opus", sampleRate: 48000, numberOfChannels: 1};
@@ -546,7 +1075,7 @@ function getOpusDecoder(from) {
 /* 主线程: 0xA2 opus 包 -> Opus 解码 -> PCM -> playback worklet */
 function decodeOpus(from, seq, bytes) {
   if (!opusAudio) return;
-  if (bytes.length < 2) return;               // DTX 空包: 跳过(接收端按丢帧 PLC 处理)
+  if (bytes.length < 2) return;               // DTX 空包: 跳过
   const dec = getOpusDecoder(from);
   if (!dec || dec.state !== "configured") return;
   try {
@@ -569,7 +1098,6 @@ function closeOpusCodecs() {
   opusDecs.clear(); opusSeqQueues.clear();
 }
 
-
 /* ---------- 统一的发送 / 播放入口 ---------- */
 function sendRawFrame(magic, seq, payload) {
   if (!ws || ws.readyState !== 1) return;
@@ -582,7 +1110,6 @@ function sendRawFrame(magic, seq, payload) {
       new Uint8Array(frame, 3).set(payload);
       ws.send(frame);
     } else if (magic === BIN_MAGIC) {
-      // JSON/base64 回退只支持 PCM 帧
       ws.send(JSON.stringify({type: "audio", seq, data: bytesToB64(payload)}));
     }
   } catch (_) {}
@@ -595,15 +1122,18 @@ function feedPlay(id, seq, pcmBuf) {
   if (!inVoice) return;
   const gain = peerGain[id] === undefined ? 1 : peerGain[id];
   try {
-    const s = pcmToFloat(new Uint8Array(pcmBuf));
-    const lvl = Math.min(100, Math.round(rms(s) * 320));
+    // 直接从 Int16 算电平, 不再每帧额外 new 一个 Float32Array(160)(50 帧/秒/人)
+    const i16 = new Int16Array(pcmBuf);
+    let sum = 0;
+    for (let i = 0; i < i16.length; i++) sum += i16[i] * i16[i];
+    const lvl = Math.min(100, Math.round(Math.sqrt(sum / (i16.length || 1)) / 32768 * 320));
     $("peerMeter").style.width = lvl + "%";
     $("peerVal").textContent = lvl;
     if (workletOk && playbackNode)
       playbackNode.port.postMessage(
         {type: "frame", id, seq, pcm: pcmBuf, gain}, [pcmBuf]);
     else
-      playLegacy(id, s);
+      playLegacy(id, pcmToFloat(new Uint8Array(pcmBuf)));
   } catch (_) {}
 }
 function onBinaryFrame(buf) {
@@ -655,17 +1185,25 @@ function playLegacy(id, samples) {
   pb.next += buf.duration;
 }
 
+let voiceStateTimer = null;   // 只在语音通话期间轮询, 非通话状态不空转
 function updateVoiceState() {
-  const n = Object.keys(lastAudioTs).filter(
-    id => Date.now() - lastAudioTs[id] < 1500).length;
+  const now = Date.now();
+  const active = {};
+  let n = 0;
+  Object.keys(lastAudioTs).forEach(id => {
+    if (now - lastAudioTs[id] < 1500) { active[id] = 1; n++; }
+  });
   const el = $("peerState");
-  if (!inVoice) { el.textContent = "语音状态: 未加入"; return; }
-  el.textContent = "语音状态: " + (ws && ws.readyState === 1
-    ? "✅ 已连接 · " + (opusAudio ? "Opus 48k" : "PCM 8k") + " · "
-      + (n ? n + " 人正在说话" : "待机")
-    : "⚠️ 连接已断开, 正在自动重连…");
+  const text = !inVoice ? "语音状态: 未加入"
+    : "语音状态: " + (ws && ws.readyState === 1
+      ? "✅ 已连接 · " + (opusAudio ? "Opus 48k" : "PCM 8k") + " · " + (n ? n + " 人正在说话" : "待机")
+      : "⚠️ 连接已断开, 正在自动重连…");
+  if (el.textContent !== text) el.textContent = text;
+  /* 成员说话光环: 只切 class, 遍历节点数 = 成员数 */
+  const chips = document.querySelectorAll(".vmember[data-uid]");
+  for (let i = 0; i < chips.length; i++)
+    chips[i].classList.toggle("speaking", !!active[chips[i].dataset.uid]);
 }
-setInterval(updateVoiceState, 800);
 
 /* 成员音量: 每个其他成员一个 0~200% 滑块, 只改本机增益, 不动音频帧 */
 function setPeerGain(id, value) {
@@ -692,6 +1230,7 @@ function rebuildVolumePanel(members) {
     name.textContent = m.nickname;
     const range = document.createElement("input");
     range.type = "range"; range.min = "0"; range.max = "200";
+    range.setAttribute("aria-label", "收听 " + m.nickname + " 音量");
     range.value = String(Math.round((peerGain[m.id] === undefined ? 1 : peerGain[m.id]) * 100));
     range.style.width = "88px";
     const val = document.createElement("span");
@@ -713,6 +1252,7 @@ function onVoiceList(members) {
   else members.forEach(m => {
     const s = document.createElement("span");
     s.className = "vmember";
+    s.dataset.uid = String(m.id);
     s.textContent = "🔊 " + m.nickname + (m.id === myId ? "(我)" : "");
     el.appendChild(s);
   });
@@ -818,11 +1358,14 @@ async function startVoice() {
   $("voiceLeave").style.display = "inline-block";
   addSys("你已加入语音通话(语音经服务器中继; 请戴耳机)");
   updateVoiceState();
+  if (voiceStateTimer) clearInterval(voiceStateTimer);
+  voiceStateTimer = setInterval(updateVoiceState, 800);
 }
 $("voiceJoin").onclick = startVoice;
 
 function stopVoice() {
   inVoice = false;
+  if (voiceStateTimer) { clearInterval(voiceStateTimer); voiceStateTimer = null; }
   try { if (captureNode) { captureNode.port.onmessage = null; captureNode.disconnect(); } } catch (_) {}
   try { if (legacyProc) { legacyProc.onaudioprocess = null; legacyProc.disconnect(); } } catch (_) {}
   try { if (legacySilent) legacySilent.disconnect(); } catch (_) {}
@@ -855,6 +1398,35 @@ $("voiceLeave").onclick = () => {
   resetVoiceUI();
   addSys("你已退出语音通话");
 };
+
+/* 退出房间: 断开连接(取消自动重连)、关闭语音与音频设备, 清空本页会话内存,
+   回到登录页并保留本次昵称/房间/口令; 聊天记录仍留在本机 localStorage */
+function exitRoom() {
+  everJoined = false; historyLoaded = false; reconnectDelay = 1;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (inVoice) {
+    try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: "voice_leave"})); } catch (_) {}
+    stopVoice();
+  }
+  resetVoiceUI();
+  if (ws) {
+    ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+    try { ws.close(); } catch (_) {}
+    ws = null;
+  }
+  log.length = 0;
+  historyCache = null;
+  myId = 0; binAudio = false; txSeq = 0;
+  $("voiceList").textContent = "语音通话未开启";
+  const box = $("messages");
+  if (box) box.innerHTML = "";
+  $("loginErr").textContent = "";
+  $("text").value = "";
+  $("status").textContent = "未连接";
+  $("chat").style.display = "none";
+  $("login").style.display = "flex";
+}
+$("exitRoom").onclick = exitRoom;
 $("voiceMute").onclick = () => {
   muted = !muted;
   $("voiceMute").textContent = muted ? "取消静音" : "静音";
@@ -880,6 +1452,205 @@ $("voiceTest").onclick = async () => {
     addSys("扬声器测试失败: " + e.message);
   }
 };
+
+/* ---------- 明暗主题: 默认跟随系统, 右上角按钮切换并记住 ---------- */
+const THEME_KEY = "lightweight_chat_theme";
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.content = t === "dark" ? "#0a0a14" : "#eef1f7";
+}
+(function initTheme() {
+  const cur = document.documentElement.dataset.theme;
+  if (cur === "light" || cur === "dark") { applyTheme(cur); return; }
+  let t0 = null;
+  try { t0 = localStorage.getItem(THEME_KEY); } catch (_) {}
+  if (t0 !== "light" && t0 !== "dark")
+    t0 = (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+  applyTheme(t0);
+})();
+$("themeBtn").onclick = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(next);
+  try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+};
+
+/* ---------- 口令显示切换 (只改 input type, 不动值) ---------- */
+$("pwdToggle").onclick = ev => {
+  ev.preventDefault();
+  const inp = $("password"), show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  $("pwdToggle").textContent = show ? "隐藏" : "显示";
+  $("pwdToggle").setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
+  inp.focus();
+};
+
+/* ---------- 真透镜折射档 (Chromium): canvas 位移贴图 + 三通道色散 ----------
+   磨砂档全端可用; 本档仅在 Chromium 引擎探测通过 + 桌面宽度时自动启用,
+   失败/移动端自动留在磨砂档。渲染参数集中如下, 均为模板验证过的安全值。 */
+const LENS_MIN_W = 760;   // 透镜档仅桌面级视口启用 (移动端同屏折射 ≤ 2)
+const LENS_MIN_H = 540;   // 手机横屏(高度<540)自动回落磨砂档
+const SCALE = 52;         // 边缘最大位移 px, 安全区 40~80
+const EDGE = 0.30;        // 边缘带厚度占比, 安全区 0.22~0.30
+const CHROMA = 0.05;      // 三通道位移差 = 色散彩虹边, 安全区 0.03~0.08
+const CENTER_BLUR = 3;    // 中心模糊 px, 安全区 2~4 (过高折射不可见)
+const K = 118;            // 位移贴图通道摆幅, 安全区 100~125
+const NS = "http://www.w3.org/2000/svg";
+function lensSupported() {
+  const el = document.createElement("div");
+  el.style.backdropFilter = 'url("#lg-probe")';
+  return !!(el.style.backdropFilter && el.style.backdropFilter !== "none");
+}
+/* 仅桌面级 Chromium 启用: 排除 iOS 壳 (CriOS/EdgiOS/FxiOS) 与过老内核,
+   避免 WebKit 解析器接受 url() 后整条声明失效、连磨砂都丢 */
+const lensOK = (function () {
+  try {
+    const ua = navigator.userAgent || "";
+    if (!window.chrome || /CriOS|FxiOS|EdgiOS/.test(ua)) return false;
+    const m = ua.match(/(?:Chrome|Chromium)\/(\d+)/);
+    if (!m || Number(m[1]) < 90) return false;
+    return lensSupported();
+  } catch (_) { return false; }
+})();
+function lensAllowed() {
+  if (!lensOK) return false;
+  if (window.innerWidth < LENS_MIN_W || window.innerHeight < LENS_MIN_H) return false;
+  if (window.matchMedia && matchMedia("(prefers-reduced-transparency: reduce)").matches) return false;
+  return true;
+}
+function lensSVG() {
+  let svg = $("lg-filters");
+  if (!svg) {
+    svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("id", "lg-filters");
+    svg.setAttribute("width", "0");
+    svg.setAttribute("height", "0");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none";
+    document.body.appendChild(svg);
+  }
+  return svg;
+}
+function elNS(name, attrs, kids) {
+  const n = document.createElementNS(NS, name);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  (kids || []).forEach(c => n.appendChild(c));
+  return n;
+}
+/* 位移贴图: 向内采样 = 凸透镜放大 (左边缘 R>128 → 取靠中心内容); 中心恒 128 清晰;
+   最外圈 2px 钳制防采样出界。 */
+function makeLensMap(w, h, radius) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d");
+  if (!ctx) throw new Error("no 2d context");
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  const bx = w / 2, by = h / 2;
+  const r = Math.min(radius, bx, by);
+  const thick = Math.max(8, Math.min(w, h) * EDGE);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const px = x - bx, py = y - by;
+      const qx = Math.abs(px) - bx + r, qy = Math.abs(py) - by + r;
+      const sd = Math.min(Math.max(qx, qy), 0) +
+        Math.sqrt(Math.max(qx, 0) * Math.max(qx, 0) + Math.max(qy, 0) * Math.max(qy, 0)) - r;
+      let t = 1 - (-sd) / thick;
+      t = Math.max(0, Math.min(1, t));
+      t = t * t * (3 - 2 * t);
+      t *= Math.max(0, Math.min(1, (-sd) / 2));
+      const fx = bx > 0 ? px / bx : 0, fy = by > 0 ? py / by : 0;
+      const R = Math.round(128 - fx * t * K);
+      const G = Math.round(128 - fy * t * K);
+      const i = (y * w + x) * 4;
+      d[i] = R < 0 ? 0 : R > 255 ? 255 : R;
+      d[i + 1] = G < 0 ? 0 : G > 255 ? 255 : G;
+      d[i + 2] = 0; d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return c.toDataURL();
+}
+let lastLensKey = "";
+function clearLens() {
+  lastLensKey = "";
+  const app = $("app");
+  if (app) app.style.removeProperty("--lg-lens-f");
+  const svg = $("lg-filters");
+  if (svg && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+function buildLens() {
+  const app = $("app");
+  if (!app) return;
+  if (!lensAllowed()) { clearLens(); return; }
+  try {
+    const w = Math.max(4, Math.round(app.offsetWidth));
+    const h = Math.max(4, Math.round(app.offsetHeight));
+    const radius = parseFloat(getComputedStyle(app).borderTopLeftRadius) || 20;
+    const id = "lg-lens";
+    const key = w + "x" + h + "@" + radius;
+    if (key === lastLensKey && document.getElementById(id)) return;   // 几何未变不重复出图
+    const href = makeLensMap(w, h, radius);
+    /* 先完整建好新滤镜再替换旧节点: 任一步失败都不会留下悬空 url(#lg-lens) 引用 */
+    const sR = SCALE * (1 + CHROMA), sG = SCALE, sB = SCALE * (1 - CHROMA);
+    const keepR = "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 0";
+    const keepG = "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 0 0";
+    const keepB = "0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 0 0";
+    const disp = (sc, res) => elNS("feDisplacementMap", {
+      in: "blurred", in2: "map", scale: String(sc),
+      xChannelSelector: "R", yChannelSelector: "G", result: res
+    });
+    const filter = elNS("filter", {
+      id: id, x: "-25%", y: "-25%", width: "150%", height: "150%",
+      "color-interpolation-filters": "sRGB"
+    }, [
+      elNS("feImage", { href: href, x: "0", y: "0",
+        width: String(w), height: String(h), preserveAspectRatio: "none", result: "map" }),
+      elNS("feGaussianBlur", { in: "SourceGraphic", stdDeviation: String(CENTER_BLUR), result: "blurred" }),
+      disp(sR, "dR"), disp(sG, "dG"), disp(sB, "dB"),
+      elNS("feColorMatrix", { in: "dR", type: "matrix", values: keepR, result: "rOnly" }),
+      elNS("feColorMatrix", { in: "dG", type: "matrix", values: keepG, result: "gOnly" }),
+      elNS("feColorMatrix", { in: "dB", type: "matrix", values: keepB, result: "bOnly" }),
+      elNS("feBlend", { in: "rOnly", in2: "gOnly", mode: "screen", result: "rg" }),
+      elNS("feBlend", { in: "rg", in2: "bOnly", mode: "screen", result: "rgb" }),
+      elNS("feComposite", { in: "rgb", in2: "SourceGraphic", operator: "in" })
+    ]);
+    const svg = lensSVG();
+    const old = document.getElementById(id);
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    svg.appendChild(filter);
+    app.style.setProperty("--lg-lens-f", "url(#" + id + ")");
+    lastLensKey = key;
+  } catch (_) {
+    clearLens();   // 出图/注入失败 → 退回磨砂档, 不留悬空引用
+  }
+}
+let lensTimer = 0;
+function syncLens() {
+  if (lensTimer) clearTimeout(lensTimer);
+  lensTimer = setTimeout(() => { lensTimer = 0; buildLens(); }, 100);
+}
+try { buildLens(); } catch (_) { clearLens(); }
+if ("ResizeObserver" in window) {
+  try { new ResizeObserver(syncLens).observe($("app")); } catch (_) {}
+}
+window.addEventListener("resize", syncLens, {passive: true});
+(function () {
+  if (!window.matchMedia) return;
+  const mq = matchMedia("(prefers-reduced-transparency: reduce)");
+  const onChange = () => syncLens();
+  if (mq.addEventListener) mq.addEventListener("change", onChange);
+  else if (mq.addListener) mq.addListener(onChange);
+})();
+
+/* 液态玻璃: 指针跟随镜面高光 (只写 CSS 变量 --mx/--my, 不触碰伪元素) */
+document.addEventListener("pointermove", e => {
+  const t = e.target && e.target.closest ? e.target.closest(".glass") : null;
+  if (!t) return;
+  const r = t.getBoundingClientRect();
+  t.style.setProperty("--mx", (((e.clientX - r.left) / r.width) * 100).toFixed(1) + "%");
+  t.style.setProperty("--my", (((e.clientY - r.top) / r.height) * 100).toFixed(1) + "%");
+}, {passive: true});
 
 /* 在线更新: 网页版本身由服务端下发, 打开即最新; 这里显示服务端发布的
    桌面客户端版本, 并给出下载入口(同一端口 /update/*, 走 HTTPS)。
