@@ -48,9 +48,9 @@
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
 
-static const char* CLIENT_VERSION = "1.5.0";
+static const char* CLIENT_VERSION = "1.5.1";
 static const wchar_t* APP_TITLE = L"轻量多人聊天室 · 原生客户端";
-static const char* UA_CLIENT = "LightChatroomNative/1.5.0";
+static const char* UA_CLIENT = "LightChatroomNative/1.5.1";
 static const char* UA_UPDATER = "LightChatroomUpdater/1.0";
 
 static const int SR = 48000;         // 采样率(Opus/RNNoise 原生 48kHz)
@@ -451,6 +451,8 @@ struct DspConfig {
     float vadThreshold = 0.5f;    // RNNoise 语音概率阈值, 0~1(越大越保守)
     int   hangoverMs   = 200;     // VAD 挂尾时长(ms), 0~1000(20ms/帧)
     float agcTargetRms = 4000.0f; // AGC 目标 RMS, 500~20000(留软限幅余量)
+    std::wstring micDevice;       // 选定的麦克风设备名, 空 = 系统默认
+    std::wstring speakerDevice;   // 选定的扬声器设备名, 空 = 系统默认
 };
 static int dsp_hangover_frames(int ms) { return ms / 20; }
 static DspConfig load_dsp_config() {
@@ -466,6 +468,9 @@ static DspConfig load_dsp_config() {
     if (json_get_number(data, "vad_threshold", v))  d.vadThreshold  = (float)std::min(1.0, std::max(0.0, v));
     if (json_get_number(data, "vad_hangover_ms", v)) d.hangoverMs   = (int)std::min(1000.0, std::max(0.0, v));
     if (json_get_number(data, "agc_target_rms", v))  d.agcTargetRms = (float)std::min(20000.0, std::max(500.0, v));
+    std::string sv;
+    if (json_get_string(data, "mic_device", sv)) d.micDevice = widen(sv);
+    if (json_get_string(data, "speaker_device", sv)) d.speakerDevice = widen(sv);
     return d;
 }
 static std::wstring normalize_server(const std::wstring& s) {
@@ -492,14 +497,13 @@ static ConfigData load_config() {
     if (json_get_string(data, "password", v)) c.password = widen(v);
     return c;
 }
-static void save_config(const std::wstring& server, const std::wstring& nick, const std::wstring& room, const std::wstring& pwd) {
-    // 整体覆写, 必须把 DSP 字段一并写回, 否则用户手调的参数会在加入房间时被抹掉。
-    // 从文件读现值(而非内存 dsp): 用户可能刚改了配置还没热重载, 不能被旧值覆盖回去。
-    DspConfig dsp = load_dsp_config();
-    std::string out = "{\"server\": "; out += json_quote(narrow(server));
-    out += ", \"nickname\": "; out += json_quote(narrow(nick));
-    out += ", \"room\": "; out += json_quote(narrow(room));
-    out += ", \"password\": "; out += json_quote(narrow(pwd));
+// 配置文件唯一的序列化出口: 账号字段 + DSP 参数 + 设备选择一次性写全,
+// 任何一处更新都走这里, 避免局部覆写抹掉其他字段或出现两份不一致的写法。
+static void write_config(const ConfigData& c, const DspConfig& dsp) {
+    std::string out = "{\"server\": "; out += json_quote(narrow(c.server));
+    out += ", \"nickname\": "; out += json_quote(narrow(c.nickname));
+    out += ", \"room\": "; out += json_quote(narrow(c.room));
+    out += ", \"password\": "; out += json_quote(narrow(c.password));
     char num[64];
     snprintf(num, sizeof(num), "%.4f", (double)dsp.vadThreshold);
     out += ", \"vad_threshold\": "; out += num;
@@ -507,10 +511,17 @@ static void save_config(const std::wstring& server, const std::wstring& nick, co
     out += ", \"vad_hangover_ms\": "; out += num;
     snprintf(num, sizeof(num), "%.1f", (double)dsp.agcTargetRms);
     out += ", \"agc_target_rms\": "; out += num;
+    out += ", \"mic_device\": "; out += json_quote(narrow(dsp.micDevice));
+    out += ", \"speaker_device\": "; out += json_quote(narrow(dsp.speakerDevice));
     out += "}";
     HANDLE f = CreateFileW(config_path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD wr = 0; WriteFile(f, out.data(), (DWORD)out.size(), &wr, nullptr); CloseHandle(f);
+}
+static void save_config(const std::wstring& server, const std::wstring& nick, const std::wstring& room, const std::wstring& pwd) {
+    // 从文件读 DSP/设备现值(而非内存 dsp): 用户可能刚手改了配置还没热重载, 不能被旧值覆盖回去。
+    ConfigData c; c.server = server; c.nickname = nick; c.room = room; c.password = pwd;
+    write_config(c, load_dsp_config());
 }
 static std::wstring sanitize_room(const std::wstring& room) {
     std::wstring src = wtrim(room);
@@ -828,7 +839,8 @@ enum CtrlId {
     IDC_CHAT_VOICE_JOIN, IDC_CHAT_MUTE, IDC_CHAT_LEAVE, IDC_CHAT_VSTATUS,
     IDC_CHAT_VLIST, IDC_CHAT_MESSAGES, IDC_CHAT_INPUT, IDC_CHAT_SEND,
     IDC_CHAT_EXPORT, IDC_CHAT_CHECK, IDC_LBL_STATUS2, IDC_LBL_UPDATE2,
-    IDC_VOL_PANEL, IDC_CHAT_VOLUME, IDC_VOL_RESET, IDC_CHAT_EXITROOM
+    IDC_VOL_PANEL, IDC_CHAT_VOLUME, IDC_VOL_RESET, IDC_CHAT_EXITROOM,
+    IDC_MIC_DEV, IDC_SPK_DEV
 };
 static const UINT WM_APP_EVENT = WM_APP + 1;
 static const UINT_PTR TIMER_SILENT_UPDATE = 1;
@@ -903,8 +915,16 @@ struct SpeakerRing {
         last_seq = hasSeq ? seq : -1;
         last_arrival_ms = now;
         for (size_t i = 0; i < n; i++) buf.push_back(p[i]);
+        // 裁剪积压: 只整帧丢弃并给新帧头做 5ms 淡入。
+        // 旧实现逐采样 pop_front, 会在波形中间任意位置切断,
+        // 刚进房抖动估计未收敛、目标水位低时频繁触发, 听感即说话时电流滋滋声。
         size_t limit = (size_t)target_samples() + CAP_FRAME;
-        while (buf.size() > limit) buf.pop_front();
+        while (buf.size() > limit + CAP_FRAME) {
+            for (int i = 0; i < CAP_FRAME; i++) buf.pop_front();
+            int fade = SR / 200;  // 5ms
+            for (int i = 0; i < fade && i < (int)buf.size(); i++)
+                buf[i] = (int16_t)(buf[i] * i / fade);
+        }
     }
 };
 
@@ -931,6 +951,7 @@ public:
     // chat controls
     HWND hVoiceJoin = nullptr, hVoiceMute = nullptr, hVoiceLeave = nullptr, hVStatus = nullptr, hVList = nullptr;
     HWND hVolTitle = nullptr, hVolBtn = nullptr;
+    HWND hMicDev = nullptr, hSpkDev = nullptr;  // 麦克风/扬声器设备下拉
     HWND hExitRoom = nullptr;
     HWND hMessages = nullptr, hInput = nullptr, hSend = nullptr, hExport = nullptr, hCheck2 = nullptr;
     HWND hStatus2 = nullptr, hUpd2 = nullptr;
@@ -979,6 +1000,8 @@ public:
     // audio
     std::atomic<bool> in_voice{false};
     std::atomic<bool> muted{false};
+    std::wstring lastAudioError;    // 最近一次打开音频设备的系统错误原文(含是麦克风还是扬声器)
+    std::wstring audioFallbackNote; // 默认设备打不开而回退到枚举设备时, 由调用方在 UI 上提示
     std::atomic<bool> waveInActive{false};
     std::atomic<bool> waveOutActive{false};
     HWAVEIN hWaveIn = nullptr;
@@ -1105,10 +1128,17 @@ public:
         hVStatus = mk_label(L"语音未开启", 250, 16, 238, 24, true, SS_LEFT, IDC_CHAT_VSTATUS);
         hVolBtn = mk_button(L"成员音量 (0)", IDC_CHAT_VOLUME, 500, 10, 130, 30, true);
         hExitRoom = mk_button(L"退出房间", IDC_CHAT_EXITROOM, 640, 10, 100, 30, true);
-        hVList = mk_label(L"语音成员：无", 12, 46, 720, 24, true, SS_LEFT, IDC_CHAT_VLIST);
-        hVolTitle = mk_label(L"成员音量：暂无其他语音成员，点上方「成员音量」可单独调节", 12, 74, 720, 24, true, SS_LEFT, IDC_VOL_PANEL);
+        mk_label(L"麦克风", 12, 48, 48, 24, true);
+        hMicDev = mk(L"COMBOBOX", L"", WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 62, 44, 290, 200, IDC_MIC_DEV);
+        mk_label(L"扬声器", 364, 48, 48, 24, true);
+        hSpkDev = mk(L"COMBOBOX", L"", WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 414, 44, 326, 200, IDC_SPK_DEV);
+        if (hMicDev) { SendMessageW(hMicDev, WM_SETFONT, (WPARAM)hFont, TRUE); chatCtrls.push_back(hMicDev); }
+        if (hSpkDev) { SendMessageW(hSpkDev, WM_SETFONT, (WPARAM)hFont, TRUE); chatCtrls.push_back(hSpkDev); }
+        refresh_device_lists();
+        hVList = mk_label(L"语音成员：无", 12, 80, 720, 24, true, SS_LEFT, IDC_CHAT_VLIST);
+        hVolTitle = mk_label(L"成员音量：暂无其他语音成员，点上方「成员音量」可单独调节", 12, 104, 720, 24, true, SS_LEFT, IDC_VOL_PANEL);
         // 音量滑块已移到独立面板, 聊天区不再被动态控件覆盖
-        hMessages = mk(L"EDIT", L"", WS_VISIBLE | WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_TABSTOP, 10, 104, 740, 396, IDC_CHAT_MESSAGES, WS_EX_CLIENTEDGE);
+        hMessages = mk(L"EDIT", L"", WS_VISIBLE | WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_TABSTOP, 10, 128, 740, 372, IDC_CHAT_MESSAGES, WS_EX_CLIENTEDGE);
         if (hMessages) SendMessageW(hMessages, WM_SETFONT, (WPARAM)hFont, TRUE);
         chatCtrls.push_back(hMessages);
         hInput = mk_edit(IDC_CHAT_INPUT, 10, 510, 556, 30, true);
@@ -1148,6 +1178,10 @@ public:
     void show_chat() {
         for (HWND h : loginCtrls) if (h) ShowWindow(h, SW_HIDE);
         for (HWND h : chatCtrls) if (h) ShowWindow(h, SW_SHOW);
+        // 设备可能在客户端启动后才插入/拔出, 进房时重新枚举一次并按配置名恢复选中。
+        // CB_SETCURSEL 不触发 CBN_SELCHANGE, 不会误触发语音重启; 配置名暂时匹配不到时
+        // 下拉回落到「系统默认」但不改写配置文件, 设备重新出现后下次刷新会自动选中。
+        refresh_device_lists();
     }
 
     // ---------- 消息显示 ----------
@@ -1433,13 +1467,118 @@ public:
         }
         memcpy(hdr->lpData, mixed, OUT_BLOCK * 2);
     }
+    // 填充麦克风/扬声器下拉: 第一项系统默认, 其余为枚举到的设备; 按配置名恢复选中
+    void refresh_device_lists() {
+        DspConfig cfg = load_dsp_config();
+        auto fill = [&](HWND combo, bool input, const std::wstring& want) {
+            if (!combo) return;
+            SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+            int idx = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"系统默认");
+            SendMessageW(combo, CB_SETITEMDATA, idx, (LPARAM)-1);
+            int sel = 0;
+            UINT n = input ? waveInGetNumDevs() : waveOutGetNumDevs();
+            for (UINT d = 0; d < n; d++) {
+                std::wstring name;
+                if (input) { WAVEINCAPSW caps{}; if (waveInGetDevCapsW(d, &caps, sizeof(caps)) == MMSYSERR_NOERROR) name = caps.szPname; }
+                else { WAVEOUTCAPSW caps{}; if (waveOutGetDevCapsW(d, &caps, sizeof(caps)) == MMSYSERR_NOERROR) name = caps.szPname; }
+                if (name.empty()) continue;
+                idx = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)name.c_str());
+                SendMessageW(combo, CB_SETITEMDATA, idx, (LPARAM)d);
+                if (!want.empty() && name == want) sel = idx;
+            }
+            SendMessageW(combo, CB_SETCURSEL, sel, 0);
+        };
+        fill(hMicDev, true, cfg.micDevice);
+        fill(hSpkDev, false, cfg.speakerDevice);
+    }
+    // 下拉选中的设备 id, -1 = 系统默认
+    int selected_device(HWND combo) {
+        if (!combo) return -1;
+        int sel = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (sel < 0) return -1;
+        return (int)SendMessageW(combo, CB_GETITEMDATA, sel, 0);
+    }
+    std::wstring selected_device_name(HWND combo) {
+        if (!combo) return L"";
+        int sel = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (sel <= 0) return L"";  // 0 = 系统默认
+        wchar_t buf[256] = L"";
+        SendMessageW(combo, CB_GETLBTEXT, sel, (LPARAM)buf);
+        return buf;
+    }
+    // 按设备名恢复下拉选中(找不到就回落到「系统默认」); CB_SETCURSEL 不触发 CBN_SELCHANGE, 不会递归重启
+    void select_device_by_name(HWND combo, const std::wstring& name) {
+        if (!combo) return;
+        int sel = 0;
+        if (!name.empty()) {
+            int cnt = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+            for (int i = 1; i < cnt; i++) {
+                wchar_t buf[256] = L"";
+                SendMessageW(combo, CB_GETLBTEXT, i, (LPARAM)buf);
+                if (name == buf) { sel = i; break; }
+            }
+        }
+        SendMessageW(combo, CB_SETCURSEL, sel, 0);
+    }
+    void report_audio_error() {
+        std::wstring msg = L"麦克风或扬声器不可用";
+        if (!lastAudioError.empty()) { msg += L"\n系统返回: "; msg += lastAudioError; }
+        msg += L"\n请检查: 设置>隐私和安全性>麦克风 是否允许桌面应用; 设备是否被其他程序独占; 或在上方下拉改用其他设备。";
+        MessageBoxW(hwnd, msg.c_str(), L"音频设备不可用", MB_OK | MB_ICONERROR);
+    }
+    void on_device_changed() {
+        // 只更新设备选择: 账号/DSP 字段一律从配置文件读回原样写回。
+        // 不能用内存里的 cfgXxx 快照覆写, 那是启动时的旧值, 会把当前会话的账号/房间/口令写回去。
+        ConfigData c = load_config();
+        DspConfig prev = load_dsp_config();
+        DspConfig cfg = prev;
+        cfg.micDevice = selected_device_name(hMicDev);
+        cfg.speakerDevice = selected_device_name(hSpkDev);
+        write_config(c, cfg);
+        if (!in_voice.load()) return;   // 未开语音: 只记住选择, 下次加入语音时生效
+
+        // 语音进行中: 重启音频立即生效。stop_audio 会清空成员音量增益,
+        // 先备份再恢复, 否则「成员音量」面板显示与实际收听音量不一致。
+        std::unordered_map<int, float> savedGain;
+        { std::lock_guard<std::mutex> lk(audioMu); savedGain = speakerGain; }
+        bool wasMuted = muted.load();
+        stop_audio();
+        if (!start_audio()) {
+            // 重启失败: 把下拉与配置恢复到切换前的选择, 避免每次启动都落在一个打不开的设备上
+            select_device_by_name(hMicDev, prev.micDevice);
+            select_device_by_name(hSpkDev, prev.speakerDevice);
+            write_config(c, prev);
+            enqueue("{\"type\": \"voice_leave\"}");   // 本机已不在语音中, 同步服务端名单
+            SetWindowTextW(hVStatus, L"语音未开启");
+            SetWindowTextW(hVoiceMute, L"静音");
+            EnableWindow(hVoiceJoin, TRUE); EnableWindow(hVoiceMute, FALSE); EnableWindow(hVoiceLeave, FALSE);
+            report_audio_error();
+            return;
+        }
+        { std::lock_guard<std::mutex> lk(audioMu); speakerGain = std::move(savedGain); }
+        muted = wasMuted;
+        // 仍是语音成员, 不重复发 voice_join; 服务端名单不变
+        if (!audioFallbackNote.empty()) append_line(L"[系统] " + audioFallbackNote);
+    }
+    // start_audio 失败时回收它自己分配的一切(不含播放缓冲/增益/解码器, 那些属于会话状态)。
+    // 与 stop_audio 共用同一份清理, 避免两条路径对 DSP 状态的处理不一致。
+    void release_audio_start() {
+        if (hWaveIn) { waveInClose(hWaveIn); hWaveIn = nullptr; }
+        if (hWaveOut) { waveOutClose(hWaveOut); hWaveOut = nullptr; }
+        inBufs.clear(); outBufs.clear(); inHdrs.clear(); outHdrs.clear();
+        if (opusEnc) { opus_encoder_destroy(opusEnc); opusEnc = nullptr; }
+        if (rnnoiseSt) { rnnoise_destroy(rnnoiseSt); rnnoiseSt = nullptr; }
+        agcGain = 1.0f; vadHangover = 0; hpfPrevIn = hpfPrevOut = 0.0f;
+    }
     bool start_audio() {
         // 每次加入语音时重读 DSP 配置: 改配置文件后退出语音再进即生效, 无需重启客户端
         dsp = load_dsp_config();
+        lastAudioError.clear();
+        audioFallbackNote.clear();
         if (!opusEnc) {
             int err = 0;
             opusEnc = opus_encoder_create(SR, 1, OPUS_APPLICATION_VOIP, &err);
-            if (!opusEnc || err != OPUS_OK) { opusEnc = nullptr; return false; }
+            if (!opusEnc || err != OPUS_OK) { opusEnc = nullptr; release_audio_start(); return false; }
             opus_encoder_ctl(opusEnc, OPUS_SET_BITRATE(OPUS_BITRATE));
             opus_encoder_ctl(opusEnc, OPUS_SET_INBAND_FEC(1));      // 丢包可用下一帧重建
             opus_encoder_ctl(opusEnc, OPUS_SET_PACKET_LOSS_PERC(10));
@@ -1455,9 +1594,55 @@ public:
         outBufs.assign(NBUF, std::vector<uint8_t>(OUT_BLOCK * 2, 0));
         inHdrs.assign(NBUF, WAVEHDR{});
         outHdrs.assign(NBUF, WAVEHDR{});
-        if (waveInOpen(&hWaveIn, WAVE_MAPPER, &fmt, (DWORD_PTR)waveInProc, (DWORD_PTR)this, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) { hWaveIn = nullptr; return false; }
-        if (waveOutOpen(&hWaveOut, WAVE_MAPPER, &fmt, (DWORD_PTR)waveOutProc, (DWORD_PTR)this, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) {
-            waveInClose(hWaveIn); hWaveIn = nullptr; return false;
+        // 打开麦克风: 设备切换中/被独占/隐私权限都可能让 waveInOpen 偶发失败。
+        // 用户显式选了设备时只重试该设备并明确报错, 不静默改用别的麦克风;
+        // 只有「系统默认」才允许重试 + 逐个枚举回退, 且回退结果会提示给用户。
+        int micId = selected_device(hMicDev);
+        std::wstring micName = selected_device_name(hMicDev);
+        MMRESULT mr = MMSYSERR_ERROR;
+        for (int attempt = 0; attempt < 3 && mr != MMSYSERR_NOERROR; attempt++) {
+            if (attempt) Sleep(300);
+            mr = waveInOpen(&hWaveIn, micId < 0 ? WAVE_MAPPER : (UINT)micId, &fmt, (DWORD_PTR)waveInProc, (DWORD_PTR)this, CALLBACK_FUNCTION);
+        }
+        if (mr != MMSYSERR_NOERROR && micId < 0) {
+            UINT ndev = waveInGetNumDevs(), used = 0;
+            for (UINT d = 0; d < ndev && mr != MMSYSERR_NOERROR; d++) {
+                mr = waveInOpen(&hWaveIn, d, &fmt, (DWORD_PTR)waveInProc, (DWORD_PTR)this, CALLBACK_FUNCTION);
+                if (mr == MMSYSERR_NOERROR) used = d;
+            }
+            if (mr == MMSYSERR_NOERROR) {
+                WAVEINCAPSW caps{}; std::wstring nm;
+                if (waveInGetDevCapsW(used, &caps, sizeof(caps)) == MMSYSERR_NOERROR) nm = caps.szPname;
+                audioFallbackNote = L"默认麦克风打不开，已临时改用「" +
+                    (nm.empty() ? std::wstring(L"设备 ") + std::to_wstring(used) : nm) +
+                    L"」；如需固定设备可在上方下拉选择。";
+            }
+        }
+        if (mr != MMSYSERR_NOERROR) {
+            wchar_t errText[256] = L"";
+            waveInGetErrorTextW(mr, errText, 256);
+            lastAudioError = std::wstring(L"麦克风: ") + errText;
+            if (micId >= 0) lastAudioError += L"（所选设备: " + micName + L"）";
+            hWaveIn = nullptr;
+            release_audio_start();          // 失败也要把编码器/降噪器/缓冲都收掉, 不留残留状态
+            return false;
+        }
+        // 打开扬声器: 同样区分显式选择与系统默认, 失败时单独取系统错误文本
+        int spkId = selected_device(hSpkDev);
+        std::wstring spkName = selected_device_name(hSpkDev);
+        MMRESULT mro = MMSYSERR_ERROR;
+        for (int attempt = 0; attempt < 3 && mro != MMSYSERR_NOERROR; attempt++) {
+            if (attempt) Sleep(300);
+            mro = waveOutOpen(&hWaveOut, spkId < 0 ? WAVE_MAPPER : (UINT)spkId, &fmt, (DWORD_PTR)waveOutProc, (DWORD_PTR)this, CALLBACK_FUNCTION);
+        }
+        if (mro != MMSYSERR_NOERROR) {
+            wchar_t errText[256] = L"";
+            waveOutGetErrorTextW(mro, errText, 256);
+            lastAudioError = std::wstring(L"扬声器: ") + errText;
+            if (spkId >= 0) lastAudioError += L"（所选设备: " + spkName + L"）";
+            waveInClose(hWaveIn); hWaveIn = nullptr;
+            release_audio_start();
+            return false;
         }
         waveInActive.store(true); waveOutActive.store(true);
         for (int i = 0; i < NBUF; i++) {
@@ -1496,13 +1681,10 @@ public:
         }
         // 设备关闭后不会再产生回调; 且 fill_output 持有 audioMu 期间不会走到这里释放缓冲。
         std::lock_guard<std::mutex> lk(audioMu);
-        inBufs.clear(); outBufs.clear(); inHdrs.clear(); outHdrs.clear();
+        release_audio_start();
         speakerBufs.clear(); speakerGain.clear();
         for (auto& kv : opusDecs) if (kv.second) opus_decoder_destroy(kv.second);
         opusDecs.clear();
-        if (opusEnc) { opus_encoder_destroy(opusEnc); opusEnc = nullptr; }
-        if (rnnoiseSt) { rnnoise_destroy(rnnoiseSt); rnnoiseSt = nullptr; }
-        agcGain = 1.0f; vadHangover = 0; hpfPrevIn = hpfPrevOut = 0.0f;
     }
     void on_voice_join_clicked() {
         if (!joined.load() || in_voice.load()) return;
@@ -1510,10 +1692,8 @@ public:
             MessageBoxW(hwnd, L"当前服务端不支持 Opus 语音，请先升级服务端到 v1.4.0。", L"语音不可用", MB_OK | MB_ICONWARNING);
             return;
         }
-        if (!start_audio()) {
-            MessageBoxW(hwnd, L"麦克风或扬声器不可用", L"麦克风不可用", MB_OK | MB_ICONERROR);
-            return;
-        }
+        if (!start_audio()) { report_audio_error(); return; }
+        if (!audioFallbackNote.empty()) append_line(L"[系统] " + audioFallbackNote);
         muted = false;
         SetWindowTextW(hVStatus, L"语音：已加入（服务器中继）");
         EnableWindow(hVoiceJoin, FALSE);
@@ -2361,6 +2541,10 @@ public:
                     case IDC_CHAT_MUTE: app->on_voice_mute_clicked(); return 0;
                     case IDC_CHAT_LEAVE: app->on_voice_leave_clicked(); return 0;
                     case IDC_CHAT_VOLUME: app->open_volume_panel(); return 0;
+                    case IDC_MIC_DEV:
+                    case IDC_SPK_DEV:
+                        if (HIWORD(w) == CBN_SELCHANGE) app->on_device_changed();
+                        return 0;
                     case IDC_CHAT_EXITROOM: app->on_exit_room_clicked(); return 0;
                 }
                 return 0;
