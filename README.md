@@ -1,6 +1,6 @@
 # 轻量多人聊天室
 
-一个把「轻量」做到极致的多人聊天 + 语音通话项目：**C++20 / Win32 原生桌面客户端**（单文件源码、单 exe 约 1MB、空闲内存约 15MB）+ **Python aiohttp 服务端**（纯转发、不落库）+ **单页网页端**（零外部资源）。三端同房聊天，语音走 48kHz Opus 编码。
+一个把「轻量」做到极致的多人聊天 + 语音通话项目：**C++20 / Win32 原生桌面客户端**（单文件源码、单 exe 约 2.5MB、空闲内存约 15MB）+ **Python aiohttp 服务端**（纯转发、不落库）+ **单页网页端**（零外部资源）。三端同房聊天，语音走 48kHz Opus 编码。
 
 ## 下载
 
@@ -55,10 +55,10 @@ docker run -d --name lightchat --restart unless-stopped \
 
 ### 桌面客户端
 
-依赖 MSYS2 UCRT64 工具链（g++ ≥ 13、windres、lld）与 libopus：
+依赖 MSYS2 UCRT64 工具链（g++ ≥ 13、windres、lld）与 libopus、RNNoise：
 
 ```bash
-pacman -S --needed mingw-w64-ucrt-x86_64-opus
+pacman -S --needed mingw-w64-ucrt-x86_64-opus mingw-w64-ucrt-x86_64-rnnoise
 cd client
 bash build.sh          # 产出 client/dist/轻量聊天室.exe
 ```
