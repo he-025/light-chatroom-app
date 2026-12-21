@@ -48,9 +48,9 @@
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
 
-static const char* CLIENT_VERSION = "1.5.1";
+static const char* CLIENT_VERSION = "1.5.2";
 static const wchar_t* APP_TITLE = L"轻量多人聊天室 · 原生客户端";
-static const char* UA_CLIENT = "LightChatroomNative/1.5.1";
+static const char* UA_CLIENT = "LightChatroomNative/1.5.2";
 static const char* UA_UPDATER = "LightChatroomUpdater/1.0";
 
 static const int SR = 48000;         // 采样率(Opus/RNNoise 原生 48kHz)
@@ -1004,6 +1004,15 @@ public:
     std::wstring audioFallbackNote; // 默认设备打不开而回退到枚举设备时, 由调用方在 UI 上提示
     std::atomic<bool> waveInActive{false};
     std::atomic<bool> waveOutActive{false};
+    // WinMM 回调在途计数: stop_audio 关设备前先等它归零。
+    // 回调末尾会重新投递 buffer(waveInAddBuffer/waveOutWrite), 而 waveInReset/waveOutReset
+    // 是同步 API, 要等所有排队 buffer 的回调返回; 两者并发即互等死锁(点「挂断」卡死)。
+    std::atomic<int> audioCbInFlight{0};
+    struct AudioCbGuard {   // 回调所有 return 路径自动递减
+        ClientApp* a;
+        explicit AudioCbGuard(ClientApp* app) : a(app) { a->audioCbInFlight.fetch_add(1); }
+        ~AudioCbGuard() { a->audioCbInFlight.fetch_sub(1); }
+    };
     HWAVEIN hWaveIn = nullptr;
     HWAVEOUT hWaveOut = nullptr;
     std::vector<std::vector<uint8_t>> inBufs, outBufs;
@@ -1352,6 +1361,10 @@ public:
         if (!app || !hdr) return;
         // 设备已进入 stop_audio 流程, 缓冲区随时可能被释放, 不再触碰它。
         if (!app->waveInActive.load()) return;
+        // 标记"回调在途", stop_audio 会先等它归零再调用同步的 WinMM 停止 API。
+        // guard 必须在 audioMu 之前构造: 其析构(计数归零)发生在 audioMu 释放之后,
+        // 且覆盖末尾的 waveInAddBuffer, 确保等待结束时投递与锁都已收尾。
+        AudioCbGuard cbGuard(app);
         // audioMu 与 stop_audio 释放 inBufs 互斥, 双重检查确保不会读到已释放的采集缓冲。
         std::lock_guard<std::mutex> lk(app->audioMu);
         if (!app->waveInActive.load()) return;
@@ -1443,6 +1456,7 @@ public:
         if (!app || !hdr) return;
         // 与 stop_audio 释放 outBufs 竞态: 先判活动标志, 已停止则不再访问 hdr->lpData。
         if (!app->waveOutActive.load()) return;
+        AudioCbGuard cbGuard(app);  // 覆盖 fill_output 与末尾的 waveOutWrite
         app->fill_output(hdr);
         if (app->waveOutActive.load()) waveOutWrite(h, hdr, sizeof(WAVEHDR));
     }
@@ -1665,10 +1679,17 @@ public:
         return true;
     }
     void stop_audio() {
-        // 先置活动标志: 回调线程(waveInProc/waveOutProc/fill_output)据此立即停止访问缓冲。
+        // 先置活动标志: 回调线程(waveInProc/waveOutProc/fill_output)据此立即停止访问缓冲、不再投递。
         in_voice.store(false);
         waveInActive.store(false);
         waveOutActive.store(false);
+        // 两阶段停止: 先等已进入的回调全部退出(guard 覆盖 waveInAddBuffer / waveOutWrite / fill_output),
+        // 再调用 waveInReset / waveOutReset / waveOutClose 等同步 WinMM API。
+        // 顺序反了就会死锁: reset 持设备锁等回调返回, 回调末尾投递 buffer 又要拿设备锁,
+        // UI 线程永久冻结(点「挂断」卡死)。
+        // 注意: 此处绝不能持 audioMu 等待, 回调持 audioMu 时 reset 又在等它, 会形成另一种死锁;
+        // 活动标志已先行置 false, 之后的回调会在锁外直接返回, 不会卡在等 audioMu。
+        for (int i = 0; i < 500 && audioCbInFlight.load() > 0; i++) Sleep(1);
         if (hWaveIn) {
             waveInStop(hWaveIn); waveInReset(hWaveIn);
             for (auto& hd : inHdrs) waveInUnprepareHeader(hWaveIn, &hd, sizeof(WAVEHDR));
@@ -2033,7 +2054,9 @@ public:
             netSession = WinHttpOpen(widen(UA_CLIENT).c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (!netSession) netSession = WinHttpOpen(widen(UA_CLIENT).c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (!netSession) { err = L"无法初始化网络"; return false; }
-            WinHttpSetTimeouts(netSession, 10000, 10000, 15000, 15000);
+            // 接收超时压到 2s: WinHttpWebSocketShutdown 不会打断阻塞中的 Receive,
+            // 退出房间/关窗时 join 网络线程不再最坏等 15s(超时分支 continue 会复查 running)。
+            WinHttpSetTimeouts(netSession, 10000, 10000, 15000, 2000);
         }
         c.hConnect = WinHttpConnect(netSession, host.c_str(), port, 0);
         if (!c.hConnect) { err = L"无法连接服务器"; ws_close(c); return false; }

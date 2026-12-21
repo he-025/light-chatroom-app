@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#eef1f7">
+<meta name="theme-color" content="#EEF1F7">
 <link rel="icon" href="data:,">
 <title>轻量多人聊天室</title>
 <script>
@@ -18,521 +18,630 @@
   } catch (_) {}
   document.documentElement.dataset.theme = t;
   var m = document.querySelector('meta[name="theme-color"]');
-  if (m) m.content = t === "dark" ? "#0a0a14" : "#eef1f7";
+  if (m) m.content = t === "dark" ? "#05060B" : "#EEF1F7";
 })();
 </script>
 <style>
   /* ============================================================
-     液态玻璃 · H5 高配版 (真透镜 + 三通道色散 / 明暗双主题)
+     iOS 26 Liquid Glass · 壁纸 + 悬浮玻璃控件 (单文件 / 零外链)
      ------------------------------------------------------------
-     结构遵循 liquid-glass 模板约定:
-       .glass 容器 (position:relative; isolation:isolate)
-         ::before 背后层 → backdrop-filter var(--lg-lens-f, blur+saturate+brightness)
-         ::after  本体层 → tint 渐变 + 指针镜面高光 + 多层 inset 高光/边缘亮线
-       元素本体即内容层, 永远清晰; 参数全部走 --lg-*/--lg- 变量
-     档位: 磨砂档全端可用; 真透镜档仅 Chromium 且桌面宽度 (>=720px) 时由 JS 探测后注入,
-           失败/移动端自动留在磨砂档; 折射只作用于 #app 一块主玻璃。
-     降级: prefers-reduced-transparency → 实底; prefers-reduced-motion → 停动效
+     概念: 内容直接浮在会缓慢流动的壁纸上, 只有
+       G1 单层玻璃 .capsule / .capsule-key  (backdrop-filter 挂元素本身, 靠左为字形/命中区腾出伪元素)
+       G2 双层玻璃 .glass  (::before 折射/模糊层 + ::after 本体 tint/边光; 外投影在元素自身)
+       浮层卡 .card-float / 气泡半透 / 系统提示 / chip
+     玻璃只出现在 5 类浮层: 顶栏胶囊、状态胶囊、主题圆键、语音条、输入栏、登录卡、浮层卡
+     降级: prefers-reduced-transparency → 全实底; reduced-motion → 停动效;
+           forced-colors → 1px 系统色边框; 真透镜失败/非 Chromium → 磨砂档 (var() fallback)
      ============================================================ */
   * { box-sizing: border-box; margin: 0; padding: 0; }
 
   /* ---------- 浅色主题 (默认) ---------- */
   :root, :root[data-theme="light"] {
     color-scheme: light;
-    /* 液态玻璃参数 */
-    --lg-frost-blur: 12px;      /* 磨砂模糊半径, 安全区 6~12px */
-    --lg-sat: 1.75;             /* 透过色彩饱和增益 1.4~1.8 */
-    --lg-bright: 1.06;          /* 轻微提亮 1.0~1.1 */
-    --lg-tint: linear-gradient(160deg, rgba(255,255,255,.66) 0%, rgba(255,255,255,.52) 42%, rgba(255,255,255,.60) 100%);
-    --lg-rim: rgba(255,255,255,.98);
-    --lg-rim-top: #fff;
-    --lg-rim-bot: rgba(255,255,255,.55);
-    --lg-shadow: 0 26px 60px -26px rgba(52,64,96,.45), 0 4px 14px -6px rgba(52,64,96,.18);
-    --lg-text: #1b2537;
-    --lg-sub: rgba(27,37,55,.80);
-    --lg-sub-2: #4c5a74;
-    --lg-hl: rgba(255,255,255,.34);   /* 指针跟随镜面高光 */
-    --page-bg: #eef1f7;
+
+    /* 壁纸: 5 层大半径 mesh 渐变 */
+    --wp-base: #EEF1F7;
     --wall:
-      radial-gradient(52% 44% at 10% 6%, #ffb3c7 0%, rgba(255,179,199,0) 64%),
-      radial-gradient(46% 40% at 90% 14%, #8fb6ff 0%, rgba(143,182,255,0) 62%),
-      radial-gradient(50% 46% at 76% 90%, #ffd98a 0%, rgba(255,217,138,0) 62%),
-      radial-gradient(40% 38% at 16% 82%, #86e9ff 0%, rgba(134,233,255,0) 64%),
-      linear-gradient(165deg, #f6f8fd 0%, #e7eef9 70%);
-    --grain-opacity: .20;
-    --dot-color: rgba(40,60,110,.13);
-    --blob-1: radial-gradient(circle at 40% 40%, #6a9bff, #3b6ff5 60%, transparent 72%);
-    --blob-2: radial-gradient(circle at 55% 40%, #5fe3f0, #18c2d8 62%, transparent 74%);
-    --blob-3: radial-gradient(circle at 50% 50%, #b09cff, #7c6cf0 64%, transparent 76%);
-    --blob-4: radial-gradient(circle at 50% 50%, #ffa3c0, #ff6f9f 62%, transparent 74%);
-    --blob-op: .85;
-    /* 品牌与语义色 (沿用 exe 图标蓝青渐变; 承载白字的渐变止于深蓝, 对比度 ≥4.5:1) */
-    --accent: #2b67e8;
-    --accent-deep: #1b5fd6;
-    --link: #1852c9;
-    --grad: linear-gradient(135deg, #2b67e8 0%, #1b5fd6 100%);
-    --danger: #a82a30;
-    --amber: #9a5b00;
-    /* 组件表面 */
-    --hairline: rgba(38, 70, 120, .08);
-    --sheen: rgba(255, 255, 255, .62);
-    --ctrl-line: rgba(43, 103, 232, .16);
-    --ghost-line: rgba(43, 103, 232, .20);
-    --field-bg: rgba(255, 255, 255, .62);
-    --field-line: rgba(38, 70, 120, .14);
-    --field-focus: rgba(255, 255, 255, .92);
-    --field-focus-line: rgba(43, 103, 232, .55);
-    --focus-ring: rgba(43, 103, 232, .34);
-    --strip-bg: linear-gradient(180deg, rgba(255, 255, 255, .42), rgba(255, 255, 255, .20));
-    --panel-bg: rgba(255, 255, 255, .26);
-    --pill-bg: rgba(255, 255, 255, .48);
-    --chip-bg: rgba(43, 103, 232, .10);
-    --chip-fg: #1b5fd6;
-    --chip-line: rgba(43, 103, 232, .18);
-    --chip-mute-bg: rgba(38, 70, 120, .07);
-    --chip-mute-fg: #5f6c85;
-    --ghost-bg: rgba(255, 255, 255, .70);
-    --bubble-bg: linear-gradient(160deg, rgba(255, 255, 255, .90), rgba(255, 255, 255, .68));
-    --bubble-line: rgba(255, 255, 255, .92);
-    --sys-bg: rgba(255, 255, 255, .46);
-    --sys-line: rgba(255, 255, 255, .60);
-    --meter-track: rgba(38, 70, 120, .10);
-    --scroll: rgba(43, 103, 232, .28);
-    --danger-bg: rgba(214, 64, 69, .12);
-    --danger-line: rgba(214, 64, 69, .26);
-    --amber-bg: rgba(255, 255, 255, .70);
-    --amber-line: rgba(168, 100, 0, .24);
-    --avatar-line: rgba(255, 255, 255, .85);
-    --solid-panel: #fff;
-    --bubble-solid: #eef3fb;
-    --solid-strip: #f4f7fc;
-    --panel-solid: #f4f7fc;
-    --sys-solid: #f7f9fd;
-    --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
-    --radius-card: 28px;
+      radial-gradient(64% 52% at 8% 2%, rgba(143,180,255,.85), rgba(143,180,255,0) 70%),
+      radial-gradient(58% 48% at 94% 14%, rgba(110,215,242,.78), rgba(110,215,242,0) 70%),
+      radial-gradient(62% 54% at 82% 88%, rgba(183,156,255,.70), rgba(183,156,255,0) 72%),
+      radial-gradient(56% 48% at 10% 90%, rgba(255,168,192,.66), rgba(255,168,192,0) 72%),
+      radial-gradient(46% 40% at 50% 52%, rgba(255,217,138,.40), rgba(255,217,138,0) 74%),
+      linear-gradient(165deg, #F7F9FE 0%, #E9EEF8 62%, #E6EBF6 100%);
+    --wp-blob-op: .45;
+    --grain-op: .10;
+    --blob-1: radial-gradient(circle at 42% 40%, rgba(143,180,255,.95), rgba(110,150,255,.42) 56%, transparent 72%);
+    --blob-2: radial-gradient(circle at 55% 42%, rgba(183,156,255,.90), rgba(140,120,240,.40) 58%, transparent 74%);
+
+    /* 玻璃 */
+    --glass-blur: 22px;
+    --glass-sat: 180%;
+    --glass-bri: 1.04;
+    --glass-tint: linear-gradient(180deg, rgba(255,255,255,.34), rgba(255,255,255,.24));
+    --glass-tint-2: linear-gradient(180deg, rgba(255,255,255,.42), rgba(255,255,255,.30));
+    --glass-tint-card: linear-gradient(180deg, rgba(255,255,255,.46), rgba(255,255,255,.34));
+    --rim-top: rgba(255,255,255,.92);
+    --rim-line: rgba(255,255,255,.62);
+    --rim-bottom: rgba(255,255,255,.18);
+    --spec: rgba(255,255,255,.14);
+    --glass-hi: linear-gradient(180deg, rgba(255,255,255,.54), rgba(255,255,255,.42));
+    --glass-solid-fallback: rgba(255,255,255,.88);
+
+    /* 投影 (全页只有这 4 个) */
+    --sh-1: 0 1px 2px rgba(16,24,40,.06);
+    --sh-2: 0 8px 24px -10px rgba(20,32,60,.20), 0 1px 2px rgba(20,32,60,.06);
+    --sh-3: 0 24px 60px -24px rgba(20,32,60,.30), 0 2px 6px rgba(20,32,60,.06);
+    --sh-cta: 0 6px 16px -8px rgba(0,113,227,.60);
+
+    /* 文字 (只两级) */
+    --text-1: #1C1C1E;
+    --text-2: rgba(28,28,30,0.74);
+    --text-on-accent: #FFFFFF;
+
+    /* 强调色 / 语义色 */
+    --blue: #007AFF;
+    --blue-fill: #0071E3;
+    --blue-press: #0062CC;
+    --blue-text: #0052AD;
+    --blue-tint: rgba(0,122,255,.10);
+    --fill-1: rgba(120,120,128,.12);
+    --fill-ctrl: linear-gradient(180deg, rgba(255,255,255,.66), rgba(255,255,255,.52));
+    --fill-ctrl-hi: linear-gradient(180deg, rgba(255,255,255,.80), rgba(255,255,255,.66));
+    --sep: rgba(60,60,67,.16);
+    --red: #B0000D;
+    --red-tint: rgba(196,0,15,.10);
+    --amber: #8A4400;
+    --amber-tint: rgba(255,159,10,.14);
+    --amber-hi: rgba(255,159,10,.20);
+    --green: #1B8E3E;
+    --focus-ring: rgba(0,122,255,.35);
+    --focus-tint: rgba(0,122,255,.08);
+    --grad-brand: linear-gradient(135deg, #2B67E8 0%, #1B5FD6 56%, #1B9BD6 100%);
+
+    /* 气泡 / 实底降级 */
+    --bubble-in: linear-gradient(180deg, rgba(255,255,255,.72), rgba(255,255,255,.62));
+    --bubble-in-rim: rgba(255,255,255,.85);
+    --bubble-out: var(--blue-fill);
+    --bubble-out-rim: rgba(255,255,255,.22);
+    --sys-tint: rgba(255,255,255,.58);
+    --solid-1: #FFFFFF;
+    --solid-2: #EEF3FB;
+    --scroll: rgba(0,122,255,.30);
+
+    /* 字体 / 动效 */
+    --font: -apple-system, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", "MiSans",
+            "Microsoft YaHei", system-ui, "Segoe UI", sans-serif;
+    --ease-ios: cubic-bezier(.32,.72,0,1);
+    --ease-spring: cubic-bezier(.34,1.32,.64,1);
+    --dur-1: 120ms;
+    --dur-2: 220ms;
+    --dur-3: 300ms;
   }
 
   /* ---------- 深色主题 ---------- */
   :root[data-theme="dark"] {
     color-scheme: dark;
-    /* 深色玻璃: 烟熏暗 tint 压住背景亮色团, 保证白字在任意色团上都 ≥4.5:1 */
-    --lg-tint: linear-gradient(160deg, rgba(13, 14, 28, .60) 0%, rgba(13, 14, 28, .44) 42%, rgba(13, 14, 28, .56) 100%);
-    --lg-rim: rgba(255,255,255,.42);
-    --lg-rim-top: rgba(255,255,255,.64);
-    --lg-rim-bot: rgba(255,255,255,.20);
-    --lg-shadow: 0 34px 90px -30px rgba(0,0,0,.80), 0 8px 22px -10px rgba(0,0,0,.55);
-    --lg-text: #f4f6ff;
-    --lg-sub: rgba(244,246,255,.84);
-    --lg-sub-2: rgba(244,246,255,.68);
-    --lg-hl: rgba(255,255,255,.15);
-    --page-bg: #0a0a14;
+    --wp-base: #05060B;
     --wall:
-      radial-gradient(52% 44% at 10% 6%, #ff5c8a 0%, rgba(255,92,138,0) 62%),
-      radial-gradient(46% 40% at 90% 14%, #3d7dff 0%, rgba(61,125,255,0) 60%),
-      radial-gradient(50% 46% at 76% 90%, #ffb03a 0%, rgba(255,176,58,0) 60%),
-      radial-gradient(40% 38% at 16% 82%, #00d4ff 0%, rgba(0,212,255,0) 62%),
-      linear-gradient(165deg, #1b1033 0%, #0a0a14 68%);
-    --grain-opacity: .16;
-    --dot-color: rgba(255,255,255,.16);
-    --blob-1: radial-gradient(circle at 40% 40%, #4f7dff, #2b4fe0 60%, transparent 72%);
-    --blob-2: radial-gradient(circle at 55% 40%, #22d3ee, #0891b2 62%, transparent 74%);
-    --blob-3: radial-gradient(circle at 50% 50%, #a78bfa, #7c3aed 64%, transparent 76%);
-    --blob-4: radial-gradient(circle at 50% 50%, #ff6b9d, #ff2d78 62%, transparent 74%);
-    --blob-op: .72;
-    --link: #9cc0ff;
-    --danger: #ff9a9c;
-    --amber: #ffd08a;
-    --hairline: rgba(255, 255, 255, .09);
-    --sheen: rgba(255, 255, 255, .22);
-    --ctrl-line: rgba(255, 255, 255, .18);
-    --ghost-line: rgba(255, 255, 255, .18);
-    --field-bg: rgba(10, 12, 24, .46);
-    --field-line: rgba(255, 255, 255, .16);
-    --field-focus: rgba(10, 12, 24, .58);
-    --field-focus-line: rgba(124, 166, 255, .62);
-    --focus-ring: rgba(124, 166, 255, .38);
-    --strip-bg: linear-gradient(180deg, rgba(16, 18, 34, .44), rgba(16, 18, 34, .20));
-    --panel-bg: rgba(10, 12, 24, .34);
-    --pill-bg: rgba(12, 14, 28, .42);
-    --chip-bg: rgba(96, 165, 250, .22);
-    --chip-fg: #c4dcff;
-    --chip-line: rgba(147, 197, 253, .34);
-    --chip-mute-bg: rgba(255, 255, 255, .07);
-    --chip-mute-fg: rgba(244, 246, 255, .60);
-    --ghost-bg: rgba(12, 14, 28, .48);
-    --bubble-bg: linear-gradient(160deg, rgba(34, 38, 64, .66), rgba(22, 25, 44, .44));
-    --bubble-line: rgba(255, 255, 255, .20);
-    --sys-bg: rgba(10, 12, 24, .42);
-    --sys-line: rgba(255, 255, 255, .14);
-    --meter-track: rgba(255, 255, 255, .12);
-    --scroll: rgba(255, 255, 255, .26);
-    --danger-bg: rgba(255, 99, 105, .22);
-    --danger-line: rgba(255, 99, 105, .34);
-    --amber-bg: rgba(12, 14, 28, .48);
-    --amber-line: rgba(255, 208, 138, .34);
-    --avatar-line: rgba(255, 255, 255, .35);
-    --solid-panel: #151524;
-    --bubble-solid: #232744;
-    --solid-strip: #181829;
-    --panel-solid: #1a1a2c;
-    --sys-solid: #1c1c30;
+      radial-gradient(60% 50% at 10% 4%, rgba(47,92,255,.45), rgba(47,92,255,0) 70%),
+      radial-gradient(56% 46% at 92% 12%, rgba(10,132,255,.38), rgba(10,132,255,0) 70%),
+      radial-gradient(60% 52% at 80% 90%, rgba(122,63,240,.45), rgba(122,63,240,0) 72%),
+      radial-gradient(54% 46% at 12% 88%, rgba(196,49,111,.34), rgba(196,49,111,0) 72%),
+      linear-gradient(165deg, #080A14 0%, #04050A 70%);
+    --wp-blob-op: .38;
+    --grain-op: .14;
+    --blob-1: radial-gradient(circle at 42% 40%, rgba(47,92,255,.90), rgba(30,60,200,.42) 56%, transparent 74%);
+    --blob-2: radial-gradient(circle at 55% 42%, rgba(122,63,240,.88), rgba(80,40,180,.40) 58%, transparent 76%);
+    --glass-bri: 1.02;
+    --glass-tint: linear-gradient(180deg, rgba(40,40,46,.50), rgba(28,28,34,.42));
+    --glass-tint-2: linear-gradient(180deg, rgba(46,46,52,.58), rgba(32,32,38,.48));
+    --glass-tint-card: linear-gradient(180deg, rgba(52,52,60,.62), rgba(38,38,46,.52));
+    --rim-top: rgba(255,255,255,.30);
+    --rim-line: rgba(255,255,255,.14);
+    --rim-bottom: rgba(255,255,255,.05);
+    --spec: rgba(255,255,255,.08);
+    --glass-hi: linear-gradient(180deg, rgba(58,58,64,.66), rgba(42,42,50,.56));
+    --glass-solid-fallback: rgba(22,22,28,.90);
+    --sh-1: 0 1px 2px rgba(0,0,0,.40);
+    --sh-2: 0 10px 28px -12px rgba(0,0,0,.60), 0 1px 2px rgba(0,0,0,.40);
+    --sh-3: 0 28px 70px -28px rgba(0,0,0,.75), 0 2px 6px rgba(0,0,0,.45);
+    --sh-cta: 0 6px 16px -8px rgba(11,107,224,.55);
+    --text-1: #F5F5F7;
+    --text-2: rgba(235,235,245,0.72);
+    --blue: #0A84FF;
+    --blue-fill: #0B6BE0;
+    --blue-press: #095CC4;
+    --blue-text: #8CC9FF;
+    --blue-tint: rgba(10,132,255,.22);
+    --fill-1: rgba(120,120,128,.26);
+    --fill-ctrl: linear-gradient(180deg, rgba(120,120,128,.30), rgba(120,120,128,.22));
+    --fill-ctrl-hi: linear-gradient(180deg, rgba(120,120,128,.40), rgba(120,120,128,.32));
+    --sep: rgba(235,235,245,.14);
+    --red: #FF9A8E;
+    --red-tint: rgba(255,69,58,.16);
+    --amber: #FFC96B;
+    --amber-tint: rgba(255,179,64,.16);
+    --amber-hi: rgba(255,179,64,.22);
+    --green: #30D158;
+    --focus-ring: rgba(10,132,255,.45);
+    --focus-tint: rgba(10,132,255,.16);
+    --bubble-in: linear-gradient(180deg, rgba(62,62,70,.72), rgba(44,44,50,.64));
+    --bubble-in-rim: rgba(255,255,255,.16);
+    --bubble-out-rim: rgba(255,255,255,.16);
+    --sys-tint: rgba(36,36,42,.66);
+    --solid-1: #16161C;
+    --solid-2: #232329;
+    --scroll: rgba(235,235,245,.28);
   }
 
   html, body { height: 100%; }
   body {
     font-family: var(--font);
-    color: var(--lg-text);
-    background: var(--page-bg);
+    font-synthesis: none;
+    color: var(--text-1);
+    background: var(--wp-base);
     display: flex;
     justify-content: center;
     height: 100vh;
     height: 100dvh;
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
   }
 
-  /* ---------- 背景墙: 点阵+颗粒 (高频细节) + 漂浮色团, 是折射/磨砂的"显影液" ---------- */
+  /* ---------- 壁纸: mesh 渐变 + 2 色团 + 极弱颗粒 (无点阵) ---------- */
   .scene { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 0; background: var(--wall); overflow: hidden; pointer-events: none; }
   .scene::before {
-    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; opacity: var(--grain-opacity);
+    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; opacity: var(--grain-op);
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
-    mix-blend-mode: overlay;
+    mix-blend-mode: soft-light;
   }
-  .scene::after {
-    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0;
-    background-image: radial-gradient(circle, var(--dot-color) 1.1px, transparent 1.2px);
-    background-size: 22px 22px;
+  .blob {
+    position: absolute; border-radius: 50%; filter: blur(60px);
+    opacity: var(--wp-blob-op);
+    animation: drift 32s ease-in-out infinite alternate; will-change: transform;
   }
-  .blob { position: absolute; border-radius: 50%; filter: blur(30px); opacity: var(--blob-op);
-          animation: drift 16s ease-in-out infinite alternate; will-change: transform; }
   .blob-1 { width: 38vw; height: 38vw; min-width: 300px; min-height: 300px; left: -8vw; top: -10vh; background: var(--blob-1); }
-  .blob-2 { width: 34vw; height: 34vw; min-width: 280px; min-height: 280px; right: -6vw; top: 16vh; background: var(--blob-2); animation-duration: 12s; animation-delay: -4s; }
-  .blob-3 { width: 30vw; height: 30vw; min-width: 250px; min-height: 250px; left: 16vw; bottom: -14vh; background: var(--blob-3); animation-duration: 20s; animation-delay: -8s; }
-  .blob-4 { width: 24vw; height: 24vw; min-width: 210px; min-height: 210px; right: 14vw; bottom: 4vh; background: var(--blob-4); opacity: calc(var(--blob-op) * .82); animation-duration: 15s; animation-delay: -6s; }
+  .blob-2 { width: 34vw; height: 34vw; min-width: 280px; min-height: 280px; right: -6vw; bottom: -12vh; background: var(--blob-2); animation-duration: 40s; animation-delay: -8s; }
   @keyframes drift {
     0%   { transform: translate(0, 0) scale(1); }
-    50%  { transform: translate(5vw, 3vh) scale(1.1); }
+    50%  { transform: translate(4vw, 3vh) scale(1.08); }
     100% { transform: translate(-3vw, -2vh) scale(.96); }
   }
-  @media (prefers-reduced-motion: reduce) { .blob { animation: none; } }
 
-  /* ---------- 液态玻璃: 伪元素双层 (模板结构约定, 勿改) ---------- */
-  .glass { position: relative; isolation: isolate; --mx: 30%; --my: 18%; }
+  /* ---------- G2 双层玻璃: ::before 折射/模糊 + ::after tint/边光 ----------
+     外投影挂在元素本身 (C2): 元素一旦 overflow:hidden 裁角也不会把投影裁掉,
+     同时给 #bar:focus-within 追加焦点环留出空间 */
+  .glass {
+    position: relative; isolation: isolate; border-radius: 999px;
+    --mx: 30%; --my: 18%;
+    --tint: var(--glass-tint);
+  }
   .glass::before {
-    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -2; border-radius: inherit; pointer-events: none;
-    backdrop-filter: var(--lg-lens-f, blur(var(--lg-frost-blur))) saturate(var(--lg-sat)) brightness(var(--lg-bright));
-    -webkit-backdrop-filter: var(--lg-lens-f, blur(var(--lg-frost-blur))) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -2;
+    border-radius: inherit; pointer-events: none;
+    backdrop-filter: var(--lens-f, blur(var(--glass-blur)) saturate(var(--glass-sat)) brightness(var(--glass-bri)));
+    -webkit-backdrop-filter: var(--lens-f, blur(var(--glass-blur)) saturate(var(--glass-sat)) brightness(var(--glass-bri)));
   }
   .glass::after {
-    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+    content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1;
+    border-radius: inherit; pointer-events: none;
     background:
-      radial-gradient(200px 150px at var(--mx) var(--my), var(--lg-hl), transparent 72%),
-      var(--lg-tint);
+      radial-gradient(260px 180px at var(--mx) var(--my), var(--spec), transparent 70%),
+      var(--tint);
     box-shadow:
-      inset 0 0 0 1px var(--lg-rim),
-      inset 0 1px 0 0 var(--lg-rim-top),
-      inset 0 -1px 0 0 var(--lg-rim-bot),
-      inset 0 -22px 34px -26px rgba(255,255,255,.26),
-      inset 0 14px 28px -24px rgba(0,0,0,.08),
-      var(--lg-shadow);
+      inset 0 0.5px 0 0 var(--rim-top),
+      inset 0 0 0 0.5px var(--rim-line),
+      inset 0 -0.5px 0 0 var(--rim-bottom);
   }
 
-  /* ---------- 玻璃主面板 ---------- */
+  /* ---------- G1 单层玻璃: 品牌胶囊 / 状态胶囊 / 主题圆键 ----------
+     backdrop-filter 直接挂元素本身 (模糊只作用于元素背后, 字形仍清晰),
+     两个伪元素因此空出来给字形 (::before) 与 44 命中区 (::after) */
+  .capsule, .capsule-key {
+    position: relative; border-radius: 999px;
+    background: var(--glass-tint-2);
+    -webkit-backdrop-filter: blur(20px) saturate(180%) brightness(1.03);
+    backdrop-filter: blur(20px) saturate(180%) brightness(1.03);
+    box-shadow:
+      inset 0 0.5px 0 0 var(--rim-top),
+      inset 0 0 0 0.5px var(--rim-line),
+      inset 0 -0.5px 0 0 var(--rim-bottom),
+      var(--sh-2);
+  }
+
+  /* ---------- 透明 layout 容器 (不再是整块玻璃) ---------- */
   #app {
-    position: relative; z-index: 1;
-    width: 100%; max-width: 760px;
+    position: relative; z-index: 1; width: 100%; max-width: 720px; margin: 0 auto;
     display: flex; flex-direction: column; min-height: 0;
-    margin: 16px 12px;
-    border-radius: var(--radius-card);
+    height: 100dvh; height: var(--app-h, 100dvh);
+    padding: 14px 16px calc(env(safe-area-inset-bottom) + 14px);
+    gap: 10px;
+    background: none; border-radius: 0; box-shadow: none;
   }
 
-  /* ---------- 顶栏 ---------- */
-  header {
-    display: flex; justify-content: space-between; align-items: center;
-    gap: 10px 12px; flex-wrap: wrap;
-    padding: 16px 22px 14px;
-    box-shadow: 0 1px 0 var(--hairline);
-  }
+  /* ---------- 顶栏: 品牌胶囊 + 状态胶囊 + 主题圆键 (无分隔线) ---------- */
+  header { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; }
   header h1 {
-    display: flex; align-items: center; gap: 10px; flex: none;
-    font-size: 17px; font-weight: 700; letter-spacing: .4px; color: var(--lg-text); white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0;
+    height: 44px; padding: 0 14px 0 5px;
+    font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-1);
   }
+  .b-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* 品牌标: 蓝青渐变圆角块 + 三道白色声波竖条 (纯 CSS, 对应 exe 图标) */
   header h1::before {
-    content: ""; flex: none; width: 30px; height: 30px; border-radius: 10px;
+    content: ""; flex: none; width: 30px; height: 30px; border-radius: 9px;
     background:
       linear-gradient(#fff, #fff) 7.5px 10.5px / 2.5px 9px no-repeat,
       linear-gradient(#fff, #fff) 13.75px 7.5px / 2.5px 15px no-repeat,
       linear-gradient(#fff, #fff) 20px 12px / 2.5px 7px no-repeat,
-      linear-gradient(135deg, #2b67e8 0%, #1b5fd6 58%, #1b9bd6 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 8px 18px -8px rgba(43, 103, 232, .7);
+      var(--grad-brand);
+    box-shadow: inset 0 0.5px 0 rgba(255,255,255,.45);
   }
-  .hmeta { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  /* 用 grid 而不是 flex-wrap: #status 必须能被压缩出省略号, 而不是被 #updateTip
+     挤到第二行 (flex-wrap 按 flex-basis 断行, 窄屏会把整条 status 挤下去) */
+  .hmeta {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px;
+    flex: 1 1 auto; min-width: 0;
+  }
   #status {
-    font-size: 12.5px; color: var(--lg-sub); padding: 6px 12px; border-radius: 999px;
-    background: var(--pill-bg);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--ctrl-line), 0 4px 10px -8px rgba(30, 58, 120, .35);
-    max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    grid-column: 1; grid-row: 1; justify-self: end; max-width: 100%; min-width: 0;
+    /* block 而不是 inline-flex: text-overflow:ellipsis 对 flex 容器里的匿名文本项无效 */
+    display: block; height: 32px; line-height: 32px; padding: 0 12px;
+    font-size: 13px; font-weight: 600; color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  #updateTip { font-size: 12px; color: var(--lg-sub); white-space: nowrap; }
-  #updateTip a { color: var(--link); font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--ghost-line); padding-bottom: 1px; }
-  #updateTip a:hover { border-bottom-color: var(--link); }
-  .icon-btn {
-    width: 32px; height: 32px; flex: none; border: 0; border-radius: 50%; cursor: pointer;
+  #updateTip {
+    grid-column: 1 / -1; grid-row: 2; justify-self: end; max-width: 100%;
+    text-align: right;
+    font-size: 12px; line-height: 1.35; color: var(--text-2);
+    white-space: normal; overflow-wrap: anywhere;
+    background: var(--sys-tint); border-radius: 999px; padding: 3px 10px;
+  }
+  #updateTip a {
+    color: var(--blue-text); font-weight: 600; text-decoration: none;
+    display: inline-block; padding: 3px 8px; margin: -3px -4px;
+  }
+  #themeBtn {
+    flex: none; width: 36px; height: 36px; border: 0; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center;
-    color: var(--lg-text); font-size: 15px; line-height: 1; font-family: inherit;
-    background: var(--pill-bg);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--ctrl-line), 0 4px 10px -8px rgba(30, 58, 120, .35);
-    transition: transform .15s, background .15s;
+    color: var(--text-1); font-size: 15px; line-height: 1; font-family: inherit;
   }
-  .icon-btn:hover { transform: translateY(-1px); background: var(--ghost-bg); }
-  .icon-btn::before { content: "☾"; }
-  :root[data-theme="dark"] .icon-btn::before { content: "☀"; }
+  #themeBtn::before { content: "☾"; }
+  :root[data-theme="dark"] #themeBtn::before { content: "☀"; }
+  /* 命中区 46×46 (视觉仍 36): 命中区必须严格大于 44, 否则 44px 探针会正好落在边界上 */
+  #themeBtn::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
 
-  /* ---------- 按钮通用 ---------- */
-  button { font: inherit; }
-  #joinBtn, #send, #export, #voicebar button, .eye {
-    border: 0; cursor: pointer; font-family: inherit;
-    transition: transform .15s, box-shadow .15s, background .15s, opacity .15s;
+  /* ---------- 按钮 / 交互状态 (全站唯一一套) ---------- */
+  button, .eye {
+    font: inherit; border: 0; cursor: pointer; touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color .18s var(--ease-ios), box-shadow .18s var(--ease-ios),
+                transform var(--dur-1) cubic-bezier(.2,.8,.2,1);
   }
-  #joinBtn, #send, #voiceJoin {
-    background: var(--grad); color: #fff; font-weight: 600;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), 0 10px 22px -12px rgba(27, 95, 214, .80);
-  }
-  #joinBtn:hover, #send:hover, #voiceJoin:hover {
-    transform: translateY(-1px);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .40), 0 16px 28px -12px rgba(27, 95, 214, .85);
-  }
-  #joinBtn:active, #send:active, #voiceJoin:active { transform: translateY(0) scale(.98); }
-  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-  #login input:focus-visible, #text:focus-visible { outline: 2px solid transparent; outline-offset: 2px; }
+  button:active, .eye:active { transform: scale(.96); }
+  #themeBtn:active { transform: scale(.94); }
+  button:disabled { opacity: .38; box-shadow: none; cursor: not-allowed; transform: none; }
+  :focus-visible { outline: 2px solid var(--blue-text); outline-offset: 3px; }
+  #text:focus-visible, #login input:focus-visible { outline: none; }
 
-  /* ---------- 登录 ---------- */
+  /* 族 A 主按钮: #joinBtn / #send / #voiceJoin */
+  #joinBtn, #send, #voiceJoin { background: var(--blue-fill); color: var(--text-on-accent); font-weight: 600; }
+  #joinBtn, #send { box-shadow: var(--sh-cta); }
+  /* 族 B 次级键(蓝字): #export / .eye / #voiceMute */
+  #export, .eye, #voiceMute { background: var(--fill-ctrl); color: var(--blue-text); }
+  /* 族 C 中性键: #exitRoom */
+  #exitRoom { background: var(--fill-ctrl); color: var(--text-2); }
+  /* 族 D 琥珀键: #voiceTest */
+  #voiceTest { background: linear-gradient(var(--amber-tint), var(--amber-tint)), var(--fill-ctrl); color: var(--amber); }
+  /* 族 E 危险键: #voiceLeave */
+  #voiceLeave { background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl); color: var(--red); }
+
+  @media (hover: hover) and (pointer: fine) {
+    #joinBtn:hover, #send:hover, #voiceJoin:hover { background-color: var(--blue-press); }
+    #export:hover, .eye:hover, #voiceMute:hover { background: var(--fill-ctrl-hi); }
+    #exitRoom:hover { background: var(--fill-ctrl-hi); }
+    #voiceTest:hover { background: linear-gradient(var(--amber-hi), var(--amber-hi)), var(--fill-ctrl-hi); }
+    #voiceLeave:hover { background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl-hi); }
+    #themeBtn:hover { background: var(--glass-hi); }
+    #updateTip a:hover { text-decoration: underline; }
+  }
+
+  /* ---------- 登录: 居中玻璃卡 + inset grouped 分组 ---------- */
   #login {
     flex: 1; min-height: 0; overflow-y: auto;
     display: flex; flex-direction: column; justify-content: center; align-items: center;
-    gap: 12px; padding: 24px 28px 34px;
+    padding: 24px 16px 32px;
   }
-  .login-head { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-bottom: 8px; text-align: center; width: 100%; max-width: 380px; }
+  .login-card {
+    width: 100%; max-width: 372px; padding: 26px 20px 22px; border-radius: 30px;
+    corner-shape: squircle;
+    box-shadow: var(--sh-3);
+    --tint: var(--glass-tint-card);
+  }
+  .login-head { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 18px; }
   .login-mark {
-    width: 60px; height: 60px; border-radius: 19px; margin-bottom: 6px;
+    width: 60px; height: 60px; border-radius: 20px; margin-bottom: 8px; corner-shape: squircle;
     background:
       linear-gradient(#fff, #fff) 17.5px 22px / 4.5px 16px no-repeat,
       linear-gradient(#fff, #fff) 27.75px 13px / 4.5px 32px no-repeat,
       linear-gradient(#fff, #fff) 38px 23px / 4.5px 14px no-repeat,
-      linear-gradient(135deg, #2b67e8 0%, #1b5fd6 56%, #1b9bd6 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), inset 0 0 0 1px rgba(255, 255, 255, .25), 0 16px 30px -12px rgba(43, 103, 232, .75);
+      var(--grad-brand);
+    box-shadow: inset 0 0.5px 0 rgba(255,255,255,.4);
   }
-  .login-head h2 { font-size: 22px; font-weight: 700; letter-spacing: .5px; color: var(--lg-text); }
-  .login-head p { font-size: 12.5px; color: var(--lg-sub-2); line-height: 1.5; }
+  .login-head h2 { font-size: 26px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; color: var(--text-1); margin-bottom: 6px; }
+  .login-head p { font-size: 15px; line-height: 1.4; color: var(--text-2); }
+  .login-group { background: var(--fill-1); border-radius: 18px; overflow: hidden; margin-bottom: 16px; }
+  .login-group:focus-within { outline: 2px solid var(--blue-text); outline-offset: 3px; box-shadow: 0 0 0 3px var(--focus-ring); }
   #login .field {
     position: relative; display: flex; align-items: center;
-    width: 100%; max-width: 380px; height: 50px; border-radius: 15px;
-    background: var(--field-bg);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--field-line), 0 1px 2px rgba(30, 58, 120, .04);
-    transition: box-shadow .18s, background .18s;
+    width: 100%; height: 52px; border-radius: 0; background: transparent;
+    transition: background-color .18s var(--ease-ios);
   }
-  #login .field:focus-within {
-    background: var(--field-focus);
-    box-shadow: 0 0 0 4px var(--focus-ring), inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--field-focus-line);
+  #login .field:focus-within { background: var(--focus-tint); }
+  .field + .field::before {
+    content: ''; position: absolute; top: 0; left: 46px; right: 0; height: 1px;
+    transform: scaleY(.5); transform-origin: bottom; background: var(--sep);
   }
-  .field-ico { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 100%; flex: none; color: var(--lg-sub-2); pointer-events: none; }
+  .field-ico {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 44px; height: 100%; flex: none; color: var(--text-2); pointer-events: none;
+  }
+  .field-ico svg { width: 19px; height: 19px; }
   #login input {
     flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; outline: none;
-    font: inherit; font-size: 15px; color: var(--lg-text); padding: 0 8px 0 0;
+    font: inherit; font-size: 17px; color: var(--text-1); padding: 0 8px 0 0;
   }
-  #login input::placeholder { color: var(--lg-sub-2); }
-  #login input:-webkit-autofill { -webkit-text-fill-color: var(--lg-text); transition: background-color 99999s ease-out; }
-  .eye {
-    flex: none; height: 32px; margin-right: 8px; padding: 0 11px; border-radius: 999px;
-    background: var(--pill-bg); color: var(--lg-sub); font-size: 12px;
-    box-shadow: inset 0 0 0 1px var(--ctrl-line);
-  }
-  .eye:hover { background: var(--ghost-bg); color: var(--lg-text); }
-  #joinBtn { width: 100%; max-width: 380px; height: 50px; border-radius: 15px; font-size: 15.5px; margin-top: 6px; }
-  #loginErr { color: var(--danger); font-size: 13px; text-align: center; min-height: 18px; width: 100%; max-width: 380px; }
+  #login input::placeholder { color: var(--text-2); }
+  #login input:-webkit-autofill { -webkit-text-fill-color: var(--text-1); transition: background-color 99999s ease-out; }
+  .eye { position: relative; flex: none; height: 32px; margin-right: 8px; padding: 0 11px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  .eye::after { content: ''; position: absolute; inset: -6px 0; border-radius: inherit; }
+  #joinBtn { width: 100%; height: 50px; border-radius: 999px; font-size: 17px; font-weight: 600; margin-bottom: 12px; }
+  #loginErr { color: var(--red); font-size: 13px; text-align: center; min-height: 18px; }
 
   /* ---------- 聊天 ---------- */
-  #chat { display: none; flex: 1; flex-direction: column; min-height: 0; }
+  #chat { display: none; flex: 1; flex-direction: column; min-height: 0; gap: 10px; }
 
-  /* 语音工具条 */
-  #voicebar {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    padding: 10px 22px;
-    background: var(--strip-bg);
-    box-shadow: inset 0 1px 0 var(--sheen), 0 1px 0 var(--hairline);
-    font-size: 13px;
+  /* 语音条: 玻璃胶囊 (自身不滚动, 内壳 .vb-scroll 承担横滑)
+     #exitRoom 是 .vb-scroll 的兄弟(常驻胶囊右端, 不随内容横滑), 手机上也在首屏可见;
+     右 6px 内边距给 #exitRoom 的 ±5px 命中区留位, 左 10px 间距给它左侧留位 */
+  #voicebar { display: flex; align-items: center; padding: 0 6px 0 0; border-radius: 999px; box-shadow: var(--sh-2); --tint: var(--glass-tint-2); }
+  .vb-scroll {
+    display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0;
+    padding: 6px 10px;
+    overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap;
+    scrollbar-width: none; -ms-overflow-style: none;
+    overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scroll-behavior: smooth;
   }
-  #voicebar button { padding: 8px 15px; font-size: 13px; border-radius: 999px; font-weight: 600; }
-  #voiceMute {
-    display: none; background: var(--ghost-bg); color: var(--link);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line), 0 6px 14px -12px rgba(30, 58, 120, .5);
+  .vb-scroll::-webkit-scrollbar { display: none; }
+  #voicebar button { position: relative; flex: none; height: 36px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  #voicebar button::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
+  #voiceMute { display: none; }
+  #voiceLeave { display: none; }
+  #exitRoom { flex: none; margin-left: 10px; }
+  #voiceList {
+    flex: none; display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+    color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: visible;
   }
-  #voiceLeave {
-    display: none; background: var(--danger-bg); color: var(--danger);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--danger-line);
-  }
-  #voiceTest {
-    background: var(--amber-bg); color: var(--amber);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--amber-line);
-  }
-  #exitRoom {
-    margin-left: auto;
-    background: var(--ghost-bg); color: var(--lg-sub-2);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line);
-  }
-  #exitRoom:hover { transform: translateY(-1px); color: var(--danger); }
-  #voiceMute:hover, #voiceLeave:hover, #voiceTest:hover { transform: translateY(-1px); }
-  #voiceJoin:active, #voiceMute:active, #voiceLeave:active, #voiceTest:active, #exitRoom:active { transform: translateY(0) scale(.97); }
-  #voiceList { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--lg-sub-2); font-size: 12.5px; margin-left: 2px; }
   .vmember {
-    display: inline-flex; align-items: center; background: var(--chip-bg); color: var(--chip-fg);
-    border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 600;
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line);
-    transition: box-shadow .25s, background .25s, transform .25s;
+    display: inline-block; height: 26px; line-height: 26px; padding: 0 10px;
+    border-radius: 999px; font-size: 13px; font-weight: 600;
+    max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: linear-gradient(var(--blue-tint), var(--blue-tint)), var(--fill-ctrl);
+    color: var(--blue-text);
+    transition: box-shadow var(--dur-2) var(--ease-ios), background-color var(--dur-2) var(--ease-ios);
   }
-  .vmember.muted { background: var(--chip-mute-bg); color: var(--chip-mute-fg); box-shadow: inset 0 0 0 1px var(--ctrl-line); }
+  .vmember.muted { background: var(--fill-ctrl); color: var(--text-2); }
   .vmember.speaking {
-    transform: translateY(-1px);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line), 0 0 0 3px rgba(43, 103, 232, .22), 0 0 16px rgba(43, 103, 232, .45);
+    background: linear-gradient(var(--blue-tint), var(--blue-tint)), var(--fill-ctrl);
+    box-shadow: 0 0 0 2px var(--blue-text);
     animation: speak 1.1s ease-in-out infinite;
   }
-  @keyframes speak {
-    50% { box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--chip-line), 0 0 0 4px rgba(43, 103, 232, .12), 0 0 22px rgba(43, 103, 232, .55); }
-  }
+  @keyframes speak { 50% { box-shadow: 0 0 0 2px var(--blue-text), 0 0 10px rgba(0,122,255,.35); } }
 
-  /* 语音诊断面板 */
-  #voiceDiag {
-    display: none; flex-direction: column; gap: 6px;
-    padding: 10px 22px; background: var(--panel-bg);
-    box-shadow: 0 1px 0 var(--hairline);
-    font-size: 12px; color: var(--lg-sub);
+  /* 浮层卡: 非整宽玻璃卡, 不再靠 hairline 分隔 */
+  .card-float {
+    border-radius: 18px; padding: 12px 14px; margin: 0 2px;
+    background: var(--glass-tint);
+    -webkit-backdrop-filter: blur(18px) saturate(165%);
+    backdrop-filter: blur(18px) saturate(165%);
+    box-shadow:
+      inset 0 0.5px 0 0 var(--rim-top),
+      inset 0 0 0 0.5px var(--rim-line),
+      inset 0 -0.5px 0 0 var(--rim-bottom),
+      var(--sh-1);
+    color: var(--text-2); font-size: 13px; line-height: 1.4;
+    max-height: 38vh; overflow-y: auto;
+    flex: 0 0 auto;   /* 不被压缩(否则行内会被 flex 收缩截断), 让 #messages 让位 */
+    transform-origin: top center;
+    animation: cardIn var(--dur-2) var(--ease-spring) both;
   }
+  @keyframes cardIn { from { opacity: 0; transform: scale(.98); } }
+  #voiceDiag { display: none; flex-direction: column; gap: 6px; }
   .diagrow { display: flex; align-items: center; gap: 8px; }
-  .diagrow .lbl { width: 78px; flex: none; }
-  .meter { flex: 1; height: 7px; border-radius: 999px; background: var(--meter-track); box-shadow: inset 0 1px 1px rgba(0, 0, 0, .06); overflow: hidden; }
-  .meter > i { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--grad); box-shadow: 0 0 10px rgba(43, 103, 232, .55); transition: width .1s; }
-  .meter.out > i { background: linear-gradient(90deg, #27b46e, #5fd08f); box-shadow: 0 0 10px rgba(82, 199, 134, .5); }
-  .diagval { width: 40px; flex: none; text-align: right; font-variant-numeric: tabular-nums; color: var(--lg-sub); }
-  #peerState { font-size: 12px; color: var(--lg-sub-2); }
+  .diagrow .lbl { width: 78px; flex: none; font-size: 12px; color: var(--text-2); }
+  .meter { flex: 1; height: 6px; border-radius: 999px; background: var(--fill-1); overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0%; border-radius: 999px; background: var(--blue-fill); transition: width .1s; }
+  .meter.out > i { background: var(--green); }
+  .diagval { width: 40px; flex: none; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+  #peerState { font-size: 12px; color: var(--text-2); }
 
-  /* 成员音量面板 */
-  #volumePanel {
-    padding: 10px 22px; background: var(--panel-bg);
-    box-shadow: 0 1px 0 var(--hairline);
-    font-size: 12.5px; color: var(--lg-sub); line-height: 2;
-  }
+  #volumePanel { line-height: 1.4; }
   #volumePanel > span:first-child { font-weight: 600; }
+  #volumePanel span { overflow-wrap: anywhere; }
   #volumePanel input[type=range] {
-    -webkit-appearance: none; appearance: none; height: 18px; vertical-align: middle;
+    -webkit-appearance: none; appearance: none; width: 88px; height: 32px; vertical-align: middle;
     background: transparent; cursor: pointer;
   }
-  #volumePanel input[type=range]::-webkit-slider-runnable-track {
-    height: 6px; border-radius: 999px; background: var(--meter-track);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, .12);
-  }
+  #volumePanel input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 999px; background: var(--fill-1); }
   #volumePanel input[type=range]::-webkit-slider-thumb {
-    -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin-top: -5px;
-    border-radius: 50%; border: 0;
-    background: linear-gradient(135deg, #5b90ff 0%, #2b67e8 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), 0 2px 6px rgba(20, 40, 100, .45);
+    -webkit-appearance: none; appearance: none; width: 18px; height: 18px; margin-top: -6px;
+    border-radius: 50%; border: 0; background: var(--blue-fill);
   }
-  #volumePanel input[type=range]::-moz-range-track { height: 6px; border-radius: 999px; background: var(--meter-track); }
-  #volumePanel input[type=range]::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--grad); }
-  #volumePanel input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #2b67e8; }
+  #volumePanel input[type=range]:active::-webkit-slider-thumb { transform: scale(1.12); }
+  #volumePanel input[type=range]::-moz-range-track { height: 6px; border-radius: 999px; background: var(--fill-1); }
+  #volumePanel input[type=range]::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--blue-fill); }
+  #volumePanel input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--blue-fill); }
 
-  /* 消息区 (滚动列表内不放 backdrop-filter 玻璃, 气泡用玻璃质感涂装) */
+  /* ---------- 消息区 (透明, 气泡不做 backdrop) ---------- */
   #messages {
-    flex: 1; overflow-y: auto; padding: 18px 22px 12px;
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 6px 2px 8px;
     scrollbar-width: thin; scrollbar-color: var(--scroll) transparent;
   }
   #messages::-webkit-scrollbar { width: 8px; }
   #messages::-webkit-scrollbar-track { background: transparent; }
   #messages::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
-  .msg { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; max-width: 78%; }
+  #messages:focus-visible { outline: 2px solid var(--blue-text); outline-offset: -2px; }
+  .msg { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; max-width: 78%; }
   .msg.me { margin-left: auto; flex-direction: row-reverse; }
   .avatar {
-    flex: none; width: 34px; height: 34px; border-radius: 50%;
+    flex: none; width: 34px; height: 34px; border-radius: 999px;
     display: inline-flex; align-items: center; justify-content: center;
-    font-size: 13px; font-weight: 700; color: #fff; user-select: none;
+    font-size: 13px; font-weight: 600; color: #fff; user-select: none;
     background: linear-gradient(140deg, hsl(var(--av-h, 220) 68% 46%), hsl(var(--av-h2, 258) 66% 38%));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 0 0 1px var(--avatar-line), 0 6px 14px -8px rgba(20, 30, 70, .55);
+    box-shadow: inset 0 0 0 0.5px var(--bubble-in-rim);
   }
-  .msg.me .avatar { background: var(--grad); }
+  .msg.me .avatar { background: var(--blue-fill); }
   .msg .body { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
   .msg.me .body { align-items: flex-end; }
-  .msg .meta { font-size: 11.5px; color: var(--lg-sub-2); margin: 2px 4px 4px; letter-spacing: .2px; }
+  .msg .meta { font-size: 12px; font-weight: 500; color: var(--text-2); margin: 2px 6px 3px; max-width: 100%; overflow-wrap: anywhere; }
   .msg .bubble {
-    display: inline-block; padding: 9px 13px; border-radius: 18px 18px 18px 6px;
-    background: var(--bubble-bg);
-    box-shadow: inset 0 0 0 1px var(--bubble-line), inset 0 1px 0 var(--sheen), 0 1px 2px rgba(30, 58, 120, .06), 0 12px 22px -16px rgba(30, 58, 120, .4);
-    color: var(--lg-text); font-size: 15px; line-height: 1.5; text-align: left; word-break: break-word; white-space: pre-wrap;
+    display: inline-block; max-width: 100%; padding: 9px 14px;
+    border-radius: 20px 20px 20px 6px;
+    background: var(--bubble-in);
+    box-shadow: inset 0 0.5px 0 var(--bubble-in-rim);
+    color: var(--text-1); font-size: 16.5px; line-height: 1.42; text-align: left;
+    overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap;
   }
   .msg.me .bubble {
-    border-radius: 18px 18px 6px 18px; background: var(--grad); color: #fff;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), inset 0 -10px 18px -14px rgba(0, 0, 0, .25), 0 10px 20px -12px rgba(27, 95, 214, .65);
+    border-radius: 20px 20px 6px 20px;
+    background: var(--bubble-out); color: #fff;
+    box-shadow: inset 0 0.5px 0 var(--bubble-out-rim);
   }
   .sys {
-    width: fit-content; max-width: 90%; margin: 12px auto; padding: 4px 13px; border-radius: 999px;
-    background: var(--sys-bg); box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--sys-line);
-    text-align: center; color: var(--lg-sub-2); font-size: 12px; line-height: 1.5;
+    width: fit-content; max-width: 90%; margin: 12px auto; padding: 5px 14px; border-radius: 999px;
+    background: var(--sys-tint);
+    color: var(--text-2); font-size: 13px; line-height: 1.35; text-align: center;
+    overflow-wrap: anywhere;
   }
-  .msg, .sys { animation: rise .3s cubic-bezier(.2, .8, .2, 1) both; }
-  @keyframes rise { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+  .msg { animation: msgIn var(--dur-3) var(--ease-ios) both; }
+  .sys { animation: sysIn var(--dur-3) var(--ease-ios) both; }
+  @keyframes msgIn { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes sysIn { from { opacity: 0; transform: translateY(6px) scale(.98); } }
 
-  /* 输入栏 */
-  #bar { display: flex; align-items: center; gap: 8px; padding: 12px 14px 14px; box-shadow: 0 -1px 0 var(--hairline); }
+  /* ---------- 输入胶囊 ---------- */
+  #bar {
+    display: flex; align-items: center; gap: 8px; min-height: 52px;
+    padding: 8px 8px 8px 16px; border-radius: 999px;
+    box-shadow: var(--sh-2);
+    --tint: var(--glass-tint-2);
+  }
+  #bar:focus-within { outline: 2px solid var(--blue-text); outline-offset: 3px; box-shadow: var(--sh-2), 0 0 0 3px var(--focus-ring); }
   #text {
-    flex: 1; min-width: 0; height: 46px; padding: 0 16px; font: inherit; font-size: 15px; color: var(--lg-text);
-    background: var(--field-bg); border: 1px solid var(--field-line); border-radius: 15px;
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 1px 2px rgba(30, 58, 120, .05);
-    outline: none; transition: border-color .18s, box-shadow .18s, background .18s;
+    flex: 1 1 auto; min-width: 0; height: 36px; padding: 0 8px;
+    font: inherit; font-size: 17px; color: var(--text-1);
+    background: transparent; border: 0; box-shadow: none; outline: none;
+    caret-color: var(--blue);
   }
-  #text::placeholder { color: var(--lg-sub-2); }
-  #text:focus { border-color: var(--field-focus-line); background: var(--field-focus); box-shadow: 0 0 0 4px var(--focus-ring), inset 0 1px 0 var(--sheen); }
-  #send { height: 46px; padding: 0 24px; font-size: 15px; border-radius: 15px; }
+  #text::placeholder { color: var(--text-2); }
+  #send {
+    position: relative; flex: none; width: 36px; height: 36px; padding: 0; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  #send svg { width: 18px; height: 18px; }
+  #send::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
   #export {
-    height: 46px; padding: 0 15px; font-size: 13.5px; font-weight: 600; color: var(--link); border-radius: 15px;
-    background: var(--ghost-bg);
-    box-shadow: inset 0 1px 0 var(--sheen), inset 0 0 0 1px var(--ghost-line), 0 6px 14px -12px rgba(30, 58, 120, .5);
+    position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 36px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
   }
-  #export:hover { transform: translateY(-1px); background: var(--field-focus); }
+  #export .ico { display: none; width: 18px; height: 18px; flex: none; }
+  #export::after { content: ''; position: absolute; inset: -5px 0; border-radius: inherit; }
 
   /* ---------- 小屏 ---------- */
   @media (max-width: 600px) {
-    #app { margin: 0; width: 100%; border-radius: 0; }
-    header { padding: 14px 16px 12px; }
-    header h1 { font-size: 16px; }
-    #voicebar, #voiceDiag, #volumePanel { padding-left: 16px; padding-right: 16px; }
-    #messages { padding: 16px 14px 8px; }
-    #bar { padding: 10px 10px 12px; }
-    #send { padding: 0 16px; }
-    #export { padding: 0 12px; }
-    .msg { max-width: 86%; }
-    #login { padding: 20px 18px 28px; }
+    #app { padding: calc(env(safe-area-inset-top) + 10px) 10px calc(env(safe-area-inset-bottom) + 10px); gap: 8px; }
+    header h1 { font-size: 16px; padding: 0 12px 0 4px; }
+    #chat { gap: 8px; }
+    #messages { padding: 6px 0 8px; }
+    .msg { max-width: 82%; }
+    #bar { min-height: 50px; padding: 7px 6px 7px 14px; }
+    .login-card { padding: 22px 16px 18px; border-radius: 28px; }
+    .login-head h2 { font-size: 24px; }
+    #login { padding: 16px 12px 24px; }
+    /* 渐隐只在真的可滚动时出现 (JS 切 .can-scroll), 不滚动时不再无谓淡掉文字尾巴 */
+    .vb-scroll.can-scroll {
+      -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+      mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+    }
+  }
+  @media (max-width: 430px) {
+    #export { width: 36px; padding: 0; }
+    #export .lbl { display: none; }
+    #export .ico { display: block; }
+    #export::after { inset: -5px -4px -5px 0; }
+  }
+  @media (max-width: 360px) { header h1 { font-size: 15px; } }
+  @media (max-width: 340px) { #app { padding-left: 8px; padding-right: 8px; } }
+  /* 矮视口 (横屏手机): 垂直预算最紧 */
+  @media (max-height: 540px) {
+    #app { gap: 6px; padding-top: 6px; padding-bottom: 6px; }
+    #chat { gap: 6px; }
+    /* 矮视口(横屏手机)预算最紧: 两张卡允许收缩(内容可滚)但不低于 48, 消息区保底 80,
+       否则 44+48+50+间距 之后会把 #bar 挤出视口 */
+    .card-float { flex: 0 1 auto; min-height: 48px; max-height: 26vh; }
+    #messages { min-height: 80px; }
   }
 
-  /* ---------- 无障碍降级 ---------- */
+  /* ---------- 降级 1: reduce transparency → 全实底 ---------- */
+  @media (prefers-reduced-transparency: reduce) {
+    body, .scene { background: var(--wp-base); }
+    .scene::before, .blob { display: none; }
+    .capsule, .capsule-key {
+      -webkit-backdrop-filter: none; backdrop-filter: none;
+      background: var(--solid-1); box-shadow: inset 0 0 0 1px var(--sep), var(--sh-2);
+    }
+    .glass::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
+    .glass::after { background: var(--solid-1); box-shadow: inset 0 0 0 1px var(--sep); }
+    .card-float {
+      -webkit-backdrop-filter: none; backdrop-filter: none;
+      background: var(--solid-1); box-shadow: inset 0 0 0 1px var(--sep), var(--sh-1);
+    }
+    .msg .bubble { background: var(--solid-2); box-shadow: inset 0 0 0 1px var(--sep); }
+    .msg.me .bubble { background: var(--blue-fill); box-shadow: none; }
+    .sys { background: var(--solid-1); }
+    .vmember { background: var(--fill-ctrl); }
+    #updateTip { background: var(--solid-1); }
+  }
+
+  /* ---------- 降级 2: reduced motion ---------- */
   @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; animation: none !important; }
+    .msg, .sys { animation: none !important; transform: none !important; }
+    .card-float { animation: none !important; transform: none !important; }
     .blob { animation: none; }
-  }
-  @media (prefers-reduced-transparency: reduce) {
-    body { background: var(--page-bg); }
-    .scene { background: var(--page-bg); }
-    .scene::before, .scene::after, .blob { display: none; }
-    .glass::before { backdrop-filter: none; -webkit-backdrop-filter: none; }
-    .glass::after { background: var(--solid-panel); box-shadow: var(--lg-shadow), inset 0 0 0 1px var(--hairline); }
-    #voicebar { background: var(--solid-strip); }
-    #voiceDiag, #volumePanel { background: var(--panel-solid); }
-    .msg .bubble { background: var(--bubble-solid); box-shadow: inset 0 0 0 1px var(--hairline), 0 1px 2px rgba(30, 58, 120, .06); }
-    .sys { background: var(--sys-solid); box-shadow: inset 0 0 0 1px var(--hairline); }
+    button:active, .eye:active { transform: none; }
+    html { scroll-behavior: auto; }
   }
 
+  /* ---------- 降级 3: forced colors (高对比) ---------- */
   @media (forced-colors: active) {
-    .glass::after { border: 1px solid CanvasText; }
-    .msg .bubble, .sys, #status, .icon-btn, .eye, .vmember { border: 1px solid CanvasText; }
-    #joinBtn, #send, #voiceJoin { border: 1px solid ButtonText; }
+    .capsule, .capsule-key, .glass::after, .card-float, .msg .bubble, .sys, .vmember,
+    #status, .eye, #export, #send, #themeBtn, #joinBtn, #voicebar button, #updateTip {
+      border: 1px solid CanvasText;
+    }
+    #joinBtn, #send, #voiceJoin { border-color: ButtonText; }
+    .glass::after { background: none; }
+    .login-mark, header h1::before { border: 1px solid CanvasText; }
+    .vmember.speaking { outline: 2px solid Highlight; outline-offset: -2px; }
+    .meter, .meter > i, #volumePanel input[type=range],
+    #volumePanel input[type=range]::-webkit-slider-thumb { forced-color-adjust: none; }
+    #volumePanel input[type=range]::-webkit-slider-thumb { border: 1px solid ButtonText; }
+  }
+
+  /* ---------- 极老内核: 不支持 backdrop-filter 时给不透明底 ---------- */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .capsule, .capsule-key, .glass::after, .card-float { background: var(--glass-solid-fallback); }
   }
 </style>
 </head>
@@ -541,63 +650,72 @@
 <div class="scene" aria-hidden="true">
   <div class="blob blob-1"></div>
   <div class="blob blob-2"></div>
-  <div class="blob blob-3"></div>
-  <div class="blob blob-4"></div>
 </div>
 
-<div id="app" class="glass">
+<div id="app">
   <header>
-    <h1>轻量多人聊天室</h1>
+    <h1 class="capsule"><span class="b-title">轻量多人聊天室</span></h1>
     <div class="hmeta">
       <span id="updateTip" style="display:none"></span>
-      <span id="status" aria-live="polite">未连接</span>
-      <button id="themeBtn" class="icon-btn" type="button" aria-label="切换明暗主题" title="切换明暗主题"></button>
+      <span id="status" class="capsule" aria-live="polite">未连接</span>
+      <button id="themeBtn" class="capsule-key" type="button" aria-label="切换明暗主题" title="切换明暗主题"></button>
     </div>
   </header>
 
   <div id="login">
-    <div class="login-head">
-      <div class="login-mark" aria-hidden="true"></div>
-      <h2>进入聊天室</h2>
-      <p>昵称、房间与聊天记录只保存在这台设备</p>
+    <div class="login-card glass">
+      <div class="login-head">
+        <div class="login-mark" aria-hidden="true"></div>
+        <h2>进入聊天室</h2>
+        <p>昵称、房间与聊天记录只保存在这台设备</p>
+      </div>
+      <div class="login-group">
+        <div class="field">
+          <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg></span>
+          <input id="nickname" aria-label="昵称" placeholder="你的昵称" maxlength="20" autocomplete="off">
+        </div>
+        <div class="field">
+          <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg></span>
+          <input id="room" aria-label="房间名（留空默认大厅）" placeholder="房间名（默认：大厅）" maxlength="20" autocomplete="off">
+        </div>
+        <div class="field">
+          <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg></span>
+          <input id="password" aria-label="进入密码" type="password" placeholder="进入密码" maxlength="30" autocomplete="off">
+          <button type="button" class="eye" id="pwdToggle" aria-label="显示密码" title="显示或隐藏密码">显示</button>
+        </div>
+      </div>
+      <button id="joinBtn" type="button">进入聊天室</button>
+      <div id="loginErr" role="alert"></div>
     </div>
-    <div class="field">
-      <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg></span>
-      <input id="nickname" aria-label="昵称" placeholder="你的昵称" maxlength="20" autocomplete="off">
-    </div>
-    <div class="field">
-      <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg></span>
-      <input id="room" aria-label="房间名（留空默认大厅）" placeholder="房间名（默认：大厅）" maxlength="20" autocomplete="off">
-    </div>
-    <div class="field">
-      <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg></span>
-      <input id="password" aria-label="进入密码" type="password" placeholder="进入密码" maxlength="30" autocomplete="off">
-      <button type="button" class="eye" id="pwdToggle" aria-label="显示密码" title="显示或隐藏密码">显示</button>
-    </div>
-    <button id="joinBtn" type="button">进入聊天室</button>
-    <div id="loginErr" role="alert"></div>
   </div>
 
   <div id="chat">
-    <div id="voicebar">
-      <button id="voiceJoin" type="button">🎤 加入语音</button>
-      <button id="voiceMute" type="button">静音</button>
-      <button id="voiceLeave" type="button">挂断</button>
-      <button id="voiceTest" type="button">🔈 测试扬声器</button>
-      <span id="voiceList">语音通话未开启</span>
+    <div id="voicebar" class="glass">
+      <div class="vb-scroll">
+        <button id="voiceJoin" type="button">🎤 加入语音</button>
+        <button id="voiceMute" type="button">静音</button>
+        <button id="voiceLeave" type="button">挂断</button>
+        <button id="voiceTest" type="button">🔈 测试扬声器</button>
+        <span id="voiceList">语音通话未开启</span>
+      </div>
       <button id="exitRoom" type="button">退出房间</button>
     </div>
-    <div id="voiceDiag">
+    <div id="voiceDiag" class="card-float">
       <div class="diagrow"><span class="lbl">麦克风音量</span><div class="meter"><i id="micMeter"></i></div><span class="diagval" id="micVal">0</span></div>
       <div class="diagrow"><span class="lbl">收到对方音量</span><div class="meter out"><i id="peerMeter"></i></div><span class="diagval" id="peerVal">0</span></div>
       <div id="peerState">语音状态: 未加入</div>
     </div>
-    <div id="volumePanel" style="display:none"></div>
-    <div id="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="聊天消息"></div>
-    <div id="bar">
+    <div id="volumePanel" class="card-float" style="display:none"></div>
+    <div id="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="聊天消息" tabindex="0"></div>
+    <div id="bar" class="glass">
       <input id="text" aria-label="输入消息" placeholder="输入消息，回车发送" maxlength="500" autocomplete="off">
-      <button id="export" type="button">导出记录</button>
-      <button id="send" type="button">发送</button>
+      <button id="export" type="button" aria-label="导出记录" title="导出记录">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
+        <span class="lbl" aria-hidden="true">导出记录</span>
+      </button>
+      <button id="send" type="button" aria-label="发送" title="发送">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>
+      </button>
     </div>
   </div>
 </div>
@@ -628,6 +746,12 @@ function storeMessage(nickname, content, ts) {
 }
 const $ = id => document.getElementById(id);
 const fmt = ts => new Date(ts * 1000).toLocaleTimeString("zh-CN", {hour12: false});
+/* #status 仍是可整体替换的纯文本节点(textContent); 附带 title 让窄屏截断后能看全文 */
+function setStatus(text) {
+  const s = $("status");
+  s.textContent = text;
+  s.title = text;
+}
 
 /* 网页版自动连接提供当前页面的服务器, HTTPS 页面使用 WSS */
 function buildWsUrl() {
@@ -690,7 +814,7 @@ let txSeq = 0;          // 每连接独立序号, 重连后归零
 
 function scheduleReconnect() {
   if (reconnectTimer) return;
-  $("status").textContent = `连接已断开, ${reconnectDelay} 秒后自动重连…`;
+  setStatus(`连接已断开, ${reconnectDelay} 秒后自动重连…`);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     openSocket();
@@ -706,7 +830,7 @@ function openSocket() {
     ws = new WebSocket(buildWsUrl());
   } catch (e) {
     $("loginErr").textContent = "地址格式有误: " + e.message;
-    $("status").textContent = "未连接";
+    setStatus("未连接");
     return;
   }
   ws.binaryType = "arraybuffer";   // 二进制音频帧走 ArrayBuffer
@@ -720,13 +844,13 @@ function openSocket() {
                             cap: {bin: 1, opus: webcodecsReady() ? 1 : 0}}));
   };
   ws.onerror = () => {
-    $("status").textContent = "未连接";
+    setStatus("未连接");
     if (!everJoined)
       $("loginErr").textContent = "连接服务器失败,请检查地址、网络及后端是否已部署";
   };
   ws.onclose = () => {
     if ($("chat").style.display === "flex")
-      $("status").textContent = "连接已断开, 正在自动重连…";
+      setStatus("连接已断开, 正在自动重连…");
     // 语音设备保持开启: 重连后 welcome 会自动重新 voice_join, 不重建 AudioContext
     if (everJoined) scheduleReconnect();
   };
@@ -750,7 +874,9 @@ function openSocket() {
       reconnectDelay = 1;
       $("login").style.display = "none";
       $("chat").style.display = "flex";
-      $("status").textContent = `房间「${myRoom}」· ${myName}`;
+      setStatus(`房间「${myRoom}」· ${myName}`);
+      syncLens();   // 登录卡隐藏 / 输入栏出现: 透镜目标几何变化, 重算一次
+      syncVoiceFade();   // 语音条从隐藏→显示: 重算是否需要横滑渐隐
       if (!historyLoaded) {   // 重连不重复加载本机记录
         historyLoaded = true;
         const stored = storedMessages();
@@ -776,7 +902,7 @@ function openSocket() {
       addSys(m.content);
     } else if (m.type === "users") {
       if ($("chat").style.display === "flex") {
-        $("status").textContent = `房间「${myRoom}」· ${myName} · 在线 ${m.count} 人`;
+        setStatus(`房间「${myRoom}」· ${myName} · 在线 ${m.count} 人`);
       }
     } else if (m.type === "voice") {
       onVoiceList(m.members);
@@ -791,7 +917,7 @@ $("joinBtn").onclick = () => {
   myRoom = $("room").value.trim() || "大厅";
   historyCache = null;   // 进入房间时重置历史缓存(按房间重新读取)
   $("loginErr").textContent = "";
-  $("status").textContent = "连接中...";
+  setStatus("连接中...");
   everJoined = false; historyLoaded = false; reconnectDelay = 1;
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   openSocket();
@@ -799,12 +925,19 @@ $("joinBtn").onclick = () => {
 
 function sendText() {
   const v = $("text").value.trim();
-  if (!v || !ws || ws.readyState !== 1) return;
+  if (!v) return;
+  if (!ws || ws.readyState !== 1) { addSys("未连接，消息未发出"); return; }
   ws.send(JSON.stringify({type: "chat", content: v}));
   $("text").value = "";
 }
 $("send").onclick = sendText;
-$("text").addEventListener("keydown", e => { if (e.key === "Enter") sendText(); });
+$("text").addEventListener("keydown", e => {
+  // 中文输入法回车上屏时不发送 (!isComposing / keyCode 229 双重判断)
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) sendText();
+});
+["nickname", "room", "password"].forEach(id => $(id).addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) $("joinBtn").click();
+}));
 
 $("export").onclick = () => {
   const blob = new Blob([log.join("\n")], {type: "text/plain;charset=utf-8"});
@@ -817,7 +950,7 @@ $("export").onclick = () => {
 
 /* ---------- 语音通话(经 wss 中继, 跨网稳定) ----------
    优化要点:
-   - 全页面只有一个 AudioContext(48kHz), 采集与播放都跑在 AudioWorklet 的
+   - 全页面只有一个 AudioContext(8kHz), 采集与播放都跑在 AudioWorklet 的
      音频渲染线程上, 不再被主线程 UI 阻塞, 也不再为每个说话人开一个 Context。
    - 抖动缓冲与播放排程统一放在 Worklet 内, 用 sample clock(currentFrame)
      计时; 主线程只做"收到帧 -> postMessage(transfer ArrayBuffer)"。
@@ -1270,6 +1403,22 @@ function onVoiceList(members) {
     }
   });
   rebuildVolumePanel(members);
+  syncVoiceFade();   // 成员 chip 增减会改变内容宽: 重算横滑渐隐
+}
+
+/* 语音条横滑渐隐: 只有内容真的溢出 (.vb-scroll.scrollWidth > clientWidth) 才挂 .can-scroll,
+   否则右侧 mask 会把不滚动的文字尾巴无谓淡掉一截 */
+function syncVoiceFade() {
+  try {
+    const sc = document.querySelector("#voicebar .vb-scroll");
+    if (sc) sc.classList.toggle("can-scroll", sc.scrollWidth > sc.clientWidth + 2);
+  } catch (_) {}
+}
+let vbFadeRaf = 0;
+function queueVoiceFade() {
+  if (vbFadeRaf) return;
+  const raf = window.requestAnimationFrame || (f => setTimeout(f, 16));
+  vbFadeRaf = raf(() => { vbFadeRaf = 0; syncVoiceFade(); });
 }
 
 async function startVoice() {
@@ -1292,7 +1441,7 @@ async function startVoice() {
     return;
   }
   try {
-    // 整个页面唯一的 AudioContext, 48kHz: Worklet 内 sampleRate 与 Opus 对齐,
+    // 整个页面唯一的 AudioContext, 8kHz: Worklet 内 sampleRate 与 PCM 对齐,
     // 不需要手写重采样, 且只有一个音频渲染线程
     audioCtx = new Ctx({sampleRate: SR});
     if (audioCtx.state === "suspended") await audioCtx.resume();
@@ -1356,6 +1505,7 @@ async function startVoice() {
   $("voiceJoin").style.display = "none";
   $("voiceMute").style.display = "inline-block";
   $("voiceLeave").style.display = "inline-block";
+  syncVoiceFade();   // 静音/挂断键出现, 内容变宽
   addSys("你已加入语音通话(语音经服务器中继; 请戴耳机)");
   updateVoiceState();
   if (voiceStateTimer) clearInterval(voiceStateTimer);
@@ -1391,6 +1541,7 @@ function resetVoiceUI() {
   $("micMeter").style.width = "0%"; $("peerMeter").style.width = "0%";
   $("micVal").textContent = "0"; $("peerVal").textContent = "0";
   updateVoiceState();
+  syncVoiceFade();   // 静音/挂断键隐藏, 内容变窄
 }
 $("voiceLeave").onclick = () => {
   stopVoice();
@@ -1422,9 +1573,11 @@ function exitRoom() {
   if (box) box.innerHTML = "";
   $("loginErr").textContent = "";
   $("text").value = "";
-  $("status").textContent = "未连接";
+  setStatus("未连接");
   $("chat").style.display = "none";
   $("login").style.display = "flex";
+  syncLens();   // 回到登录页: 登录卡重新可见 / 输入栏隐藏, 重算透镜目标
+  syncVoiceFade();   // 语音条随 #chat 隐藏, 清掉 .can-scroll
 }
 $("exitRoom").onclick = exitRoom;
 $("voiceMute").onclick = () => {
@@ -1458,7 +1611,13 @@ const THEME_KEY = "lightweight_chat_theme";
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   const m = document.querySelector('meta[name="theme-color"]');
-  if (m) m.content = t === "dark" ? "#0a0a14" : "#eef1f7";
+  if (m) m.content = t === "dark" ? "#05060B" : "#EEF1F7";
+  const tb = $("themeBtn");
+  if (tb) {
+    const label = t === "dark" ? "切换到浅色主题" : "切换到深色主题";
+    tb.setAttribute("aria-label", label);
+    tb.setAttribute("title", label);
+  }
 }
 (function initTheme() {
   const cur = document.documentElement.dataset.theme;
@@ -1487,14 +1646,15 @@ $("pwdToggle").onclick = ev => {
 
 /* ---------- 真透镜折射档 (Chromium): canvas 位移贴图 + 三通道色散 ----------
    磨砂档全端可用; 本档仅在 Chromium 引擎探测通过 + 桌面宽度时自动启用,
-   失败/移动端自动留在磨砂档。渲染参数集中如下, 均为模板验证过的安全值。 */
+   失败/移动端自动留在磨砂档。渲染参数按目标尺寸自适应:
+   SCALE = clamp(16, min(w,h)*0.30, 44); EDGE 0.26(胶囊)/0.30(卡);
+   CHROMA 0.045; CENTER_BLUR 2.5(胶囊)/3(卡); K 118。
+   多目标: 每个目标独立 filter id / try-catch / 清理, 互不连坐。 */
 const LENS_MIN_W = 760;   // 透镜档仅桌面级视口启用 (移动端同屏折射 ≤ 2)
 const LENS_MIN_H = 540;   // 手机横屏(高度<540)自动回落磨砂档
-const SCALE = 52;         // 边缘最大位移 px, 安全区 40~80
-const EDGE = 0.30;        // 边缘带厚度占比, 安全区 0.22~0.30
-const CHROMA = 0.05;      // 三通道位移差 = 色散彩虹边, 安全区 0.03~0.08
-const CENTER_BLUR = 3;    // 中心模糊 px, 安全区 2~4 (过高折射不可见)
-const K = 118;            // 位移贴图通道摆幅, 安全区 100~125
+const LENS_CHROMA = 0.045; // 三通道位移差 = 色散彩虹边, 安全区 0.03~0.08
+const LENS_K = 118;        // 位移贴图通道摆幅, 安全区 100~125
+const LENS_TARGETS = [".login-card", "#bar"];   // 上限 3; 顺序固定 → id 固定 lg-lens-0/1
 const NS = "http://www.w3.org/2000/svg";
 function lensSupported() {
   const el = document.createElement("div");
@@ -1539,7 +1699,7 @@ function elNS(name, attrs, kids) {
 }
 /* 位移贴图: 向内采样 = 凸透镜放大 (左边缘 R>128 → 取靠中心内容); 中心恒 128 清晰;
    最外圈 2px 钳制防采样出界。 */
-function makeLensMap(w, h, radius) {
+function makeLensMap(w, h, radius, edge) {
   const c = document.createElement("canvas");
   c.width = w; c.height = h;
   const ctx = c.getContext("2d");
@@ -1548,7 +1708,7 @@ function makeLensMap(w, h, radius) {
   const d = img.data;
   const bx = w / 2, by = h / 2;
   const r = Math.min(radius, bx, by);
-  const thick = Math.max(8, Math.min(w, h) * EDGE);
+  const thick = Math.max(8, Math.min(w, h) * edge);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const px = x - bx, py = y - by;
@@ -1560,8 +1720,8 @@ function makeLensMap(w, h, radius) {
       t = t * t * (3 - 2 * t);
       t *= Math.max(0, Math.min(1, (-sd) / 2));
       const fx = bx > 0 ? px / bx : 0, fy = by > 0 ? py / by : 0;
-      const R = Math.round(128 - fx * t * K);
-      const G = Math.round(128 - fy * t * K);
+      const R = Math.round(128 - fx * t * LENS_K);
+      const G = Math.round(128 - fy * t * LENS_K);
       const i = (y * w + x) * 4;
       d[i] = R < 0 ? 0 : R > 255 ? 255 : R;
       d[i + 1] = G < 0 ? 0 : G > 255 ? 255 : G;
@@ -1571,76 +1731,120 @@ function makeLensMap(w, h, radius) {
   ctx.putImageData(img, 0, 0);
   return c.toDataURL();
 }
-let lastLensKey = "";
-function clearLens() {
-  lastLensKey = "";
-  const app = $("app");
-  if (app) app.style.removeProperty("--lg-lens-f");
+/* 只清理单个目标: 删 --lens-f / 删它那个 <filter>; 容器空了才删容器 (不连坐) */
+function clearLensFor(el, id) {
+  if (el) { el.style.removeProperty("--lens-f"); el.dataset.lensKey = ""; }
+  const f = id ? document.getElementById(id) : null;
+  if (f && f.parentNode) f.parentNode.removeChild(f);
+  const svg = $("lg-filters");
+  if (svg && !svg.firstElementChild && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+function clearLensAll() {
+  LENS_TARGETS.forEach((sel, i) => {
+    const el = document.querySelector(sel);
+    if (el) { el.style.removeProperty("--lens-f"); el.dataset.lensKey = ""; }
+    const f = document.getElementById("lg-lens-" + i);
+    if (f && f.parentNode) f.parentNode.removeChild(f);
+  });
   const svg = $("lg-filters");
   if (svg && svg.parentNode) svg.parentNode.removeChild(svg);
 }
 function buildLens() {
-  const app = $("app");
-  if (!app) return;
-  if (!lensAllowed()) { clearLens(); return; }
-  try {
-    const w = Math.max(4, Math.round(app.offsetWidth));
-    const h = Math.max(4, Math.round(app.offsetHeight));
-    const radius = parseFloat(getComputedStyle(app).borderTopLeftRadius) || 20;
-    const id = "lg-lens";
-    const key = w + "x" + h + "@" + radius;
-    if (key === lastLensKey && document.getElementById(id)) return;   // 几何未变不重复出图
-    const href = makeLensMap(w, h, radius);
-    /* 先完整建好新滤镜再替换旧节点: 任一步失败都不会留下悬空 url(#lg-lens) 引用 */
-    const sR = SCALE * (1 + CHROMA), sG = SCALE, sB = SCALE * (1 - CHROMA);
-    const keepR = "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 0";
-    const keepG = "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 0 0";
-    const keepB = "0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 0 0";
-    const disp = (sc, res) => elNS("feDisplacementMap", {
-      in: "blurred", in2: "map", scale: String(sc),
-      xChannelSelector: "R", yChannelSelector: "G", result: res
-    });
-    const filter = elNS("filter", {
-      id: id, x: "-25%", y: "-25%", width: "150%", height: "150%",
-      "color-interpolation-filters": "sRGB"
-    }, [
-      elNS("feImage", { href: href, x: "0", y: "0",
-        width: String(w), height: String(h), preserveAspectRatio: "none", result: "map" }),
-      elNS("feGaussianBlur", { in: "SourceGraphic", stdDeviation: String(CENTER_BLUR), result: "blurred" }),
-      disp(sR, "dR"), disp(sG, "dG"), disp(sB, "dB"),
-      elNS("feColorMatrix", { in: "dR", type: "matrix", values: keepR, result: "rOnly" }),
-      elNS("feColorMatrix", { in: "dG", type: "matrix", values: keepG, result: "gOnly" }),
-      elNS("feColorMatrix", { in: "dB", type: "matrix", values: keepB, result: "bOnly" }),
-      elNS("feBlend", { in: "rOnly", in2: "gOnly", mode: "screen", result: "rg" }),
-      elNS("feBlend", { in: "rg", in2: "bOnly", mode: "screen", result: "rgb" }),
-      elNS("feComposite", { in: "rgb", in2: "SourceGraphic", operator: "in" })
-    ]);
-    const svg = lensSVG();
-    const old = document.getElementById(id);
-    if (old && old.parentNode) old.parentNode.removeChild(old);
-    svg.appendChild(filter);
-    app.style.setProperty("--lg-lens-f", "url(#" + id + ")");
-    lastLensKey = key;
-  } catch (_) {
-    clearLens();   // 出图/注入失败 → 退回磨砂档, 不留悬空引用
-  }
+  if (!lensAllowed()) { clearLensAll(); return; }
+  LENS_TARGETS.forEach((sel, i) => {
+    const el = document.querySelector(sel);
+    if (!el) return;
+    const id = "lg-lens-" + i;
+    const w = Math.round(el.offsetWidth), h = Math.round(el.offsetHeight);
+    if (w <= 80 || h <= 28) { clearLensFor(el, id); return; }   // 0 尺寸(隐藏) → 清理, 等下次重试
+    try {
+      const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 20;
+      const key = w + "x" + h + "@" + Math.round(radius);
+      if (el.dataset.lensKey === key && document.getElementById(id)) return;   // 几何未变不重复出图
+      const isCard = el.classList.contains("login-card");
+      const SCALE = Math.max(16, Math.min(44, Math.min(w, h) * 0.30));
+      const EDGE = isCard ? 0.30 : 0.26;
+      const CENTER_BLUR = isCard ? 3 : 2.5;
+      const href = makeLensMap(w, h, radius, EDGE);
+      /* 先完整建好新滤镜再替换旧节点: 任一步失败都不会留下悬空 url(#id) 引用 */
+      const sR = SCALE * (1 + LENS_CHROMA), sG = SCALE, sB = SCALE * (1 - LENS_CHROMA);
+      const keepR = "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 0";
+      const keepG = "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 0 0";
+      const keepB = "0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 0 0";
+      const disp = (sc, res) => elNS("feDisplacementMap", {
+        in: "blurred", in2: "map", scale: String(sc),
+        xChannelSelector: "R", yChannelSelector: "G", result: res
+      });
+      const filter = elNS("filter", {
+        id: id, x: "-25%", y: "-25%", width: "150%", height: "150%",
+        "color-interpolation-filters": "sRGB"
+      }, [
+        elNS("feImage", { href: href, x: "0", y: "0",
+          width: String(w), height: String(h), preserveAspectRatio: "none", result: "map" }),
+        elNS("feGaussianBlur", { in: "SourceGraphic", stdDeviation: String(CENTER_BLUR), result: "blurred" }),
+        disp(sR, "dR"), disp(sG, "dG"), disp(sB, "dB"),
+        elNS("feColorMatrix", { in: "dR", type: "matrix", values: keepR, result: "rOnly" }),
+        elNS("feColorMatrix", { in: "dG", type: "matrix", values: keepG, result: "gOnly" }),
+        elNS("feColorMatrix", { in: "dB", type: "matrix", values: keepB, result: "bOnly" }),
+        elNS("feBlend", { in: "rOnly", in2: "gOnly", mode: "screen", result: "rg" }),
+        elNS("feBlend", { in: "rg", in2: "bOnly", mode: "screen", result: "rgb" }),
+        elNS("feComposite", { in: "rgb", in2: "SourceGraphic", operator: "in" })
+      ]);
+      const svg = lensSVG();
+      const old = document.getElementById(id);
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      svg.appendChild(filter);
+      el.style.setProperty("--lens-f", "url(#" + id + ")");
+      el.dataset.lensKey = key;
+    } catch (_) {
+      clearLensFor(el, id);   // 只毁这一个目标, 不连坐
+    }
+  });
 }
 let lensTimer = 0;
 function syncLens() {
   if (lensTimer) clearTimeout(lensTimer);
-  lensTimer = setTimeout(() => { lensTimer = 0; buildLens(); }, 100);
+  lensTimer = setTimeout(() => { lensTimer = 0; try { buildLens(); } catch (_) {} }, 120);
 }
-try { buildLens(); } catch (_) { clearLens(); }
+try { buildLens(); } catch (_) { clearLensAll(); }
 if ("ResizeObserver" in window) {
-  try { new ResizeObserver(syncLens).observe($("app")); } catch (_) {}
+  try {
+    const ro = new ResizeObserver(syncLens);
+    LENS_TARGETS.forEach(sel => { const el = document.querySelector(sel); if (el) ro.observe(el); });
+  } catch (_) {}
 }
 window.addEventListener("resize", syncLens, {passive: true});
+
+/* 语音条渐隐: 尺寸/内容变化统一走 ResizeObserver + resize, 事件路径再补显式调用 */
+try { syncVoiceFade(); } catch (_) {}
+if ("ResizeObserver" in window) {
+  try {
+    const roFade = new ResizeObserver(queueVoiceFade);
+    const sc = document.querySelector("#voicebar .vb-scroll");
+    if (sc) roFade.observe(sc);
+    const vl = $("voiceList");
+    if (vl) roFade.observe(vl);   // 成员 chip 增减 → 内容宽变化
+  } catch (_) {}
+}
+window.addEventListener("resize", queueVoiceFade, {passive: true});
 (function () {
   if (!window.matchMedia) return;
   const mq = matchMedia("(prefers-reduced-transparency: reduce)");
   const onChange = () => syncLens();
   if (mq.addEventListener) mq.addEventListener("change", onChange);
   else if (mq.addListener) mq.addListener(onChange);
+})();
+
+/* 软键盘: visual viewport 高度 → --app-h (iOS Safari 打开键盘时不缩 dvh) */
+(function () {
+  if (!window.visualViewport) return;
+  const fit = () => {
+    if (visualViewport.scale !== 1) return;   // 双指缩放时不改布局
+    document.documentElement.style.setProperty("--app-h", Math.round(visualViewport.height) + "px");
+  };
+  visualViewport.addEventListener("resize", fit);
+  visualViewport.addEventListener("scroll", fit);
+  fit();
 })();
 
 /* 液态玻璃: 指针跟随镜面高光 (只写 CSS 变量 --mx/--my, 不触碰伪元素) */
@@ -1651,6 +1855,8 @@ document.addEventListener("pointermove", e => {
   t.style.setProperty("--mx", (((e.clientX - r.left) / r.width) * 100).toFixed(1) + "%");
   t.style.setProperty("--my", (((e.clientY - r.top) / r.height) * 100).toFixed(1) + "%");
 }, {passive: true});
+/* iOS Safari 需要存在 touch 监听,:active 按压态才会生效 */
+document.addEventListener("touchstart", function () {}, {passive: true});
 
 /* 在线更新: 网页版本身由服务端下发, 打开即最新; 这里显示服务端发布的
    桌面客户端版本, 并给出下载入口(同一端口 /update/*, 走 HTTPS)。

@@ -64,7 +64,7 @@ CHAT_BURST, CHAT_RATE = 8.0, 2.0
 # 音频限流按"音频时长"计费, 与帧长无关: 正常语音恒定 1000 ms 音频 / 秒。
 # 若按帧数限流, 20ms 帧(50 帧/秒)会被误杀, 故不再使用帧数阈值。
 AUDIO_MS_BURST, AUDIO_MS_RATE = 1500.0, 1100.0
-AUDIO_BYTES_BURST, AUDIO_BYTES_RATE = 96 * 1024.0, 48 * 1024.0  # Opus 正常约 4KB/s, PCM 约 16KB/s
+AUDIO_BYTES_BURST, AUDIO_BYTES_RATE = 96 * 1024.0, 48 * 1024.0  # 正常约 21KB/s
 # 每条连接的音频发送队列上限(按音频时长), 超过就丢最旧帧, 保证延迟有界
 AUDIO_QUEUE_MS = float(os.environ.get("AUDIO_QUEUE_MS", "160"))
 MAX_TEXT_QUEUE = 400  # 文本/系统消息可靠队列上限, 防异常客户端撑爆内存
