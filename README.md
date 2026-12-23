@@ -4,7 +4,7 @@
 
 ## 下载
 
-最新版发布包在 [GitHub Releases](https://github.com/he-025/light-chatroom-app/releases/latest)：下载 zip 解压后，桌面端直接运行 `轻量聊天室.exe`（免安装），服务端按包内使用说明启动，默认口令 `123456`。自建服务端公网部署时，务必用环境变量 `CHAT_PASSWORD` 改掉默认口令。
+最新版发布包在 [GitHub Releases](https://github.com/he-025/light-chatroom-app/releases/latest)：下载 zip 解压后，桌面端直接运行 `轻量聊天室.exe`（免安装），服务端按包内使用说明启动；体验包说明里示例设置的口令为 `123456`，仅供本地体验，不是服务端内置默认口令。源码/Docker 启动必须自行设置环境变量 `CHAT_PASSWORD`，未设置时服务端拒绝启动；公网部署务必改成强口令。
 
 ## 功能
 
