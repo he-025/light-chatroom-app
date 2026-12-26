@@ -3,9 +3,12 @@
   "nickname": "",
   "room": "大厅",
   "password": "",
+  "room_password": "",
+  "owner_token": "",
+  "owner_room": "",
   "vad_threshold": 0.5,
   "vad_hangover_ms": 200,
   "agc_target_rms": 4000.0,
-  "mic_device": "",
-  "speaker_device": ""
+  "mic_device": 0,
+  "speaker_device": 0
 }

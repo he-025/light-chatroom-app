@@ -1,6 +1,6 @@
 # 轻量多人聊天室
 
-一个把「轻量」做到极致的多人聊天 + 语音通话项目：**C++20 / Win32 原生桌面客户端**（单文件源码、单 exe 约 2.5MB、空闲内存约 15MB）+ **Python aiohttp 服务端**（纯转发、不落库）+ **单页网页端**（零外部资源）。三端同房聊天，语音走 48kHz Opus 编码。
+一个把「轻量」做到极致的多人聊天 + 语音通话项目：**C++20 / Win32 原生桌面客户端** + **Python aiohttp 服务端 / C++ 原生服务端** + **单页网页端**（零外部资源）。三端同房聊天，语音走 48kHz Opus 编码。当前版本 **v1.7.2**。
 
 ## 下载
 
@@ -8,50 +8,44 @@
 
 ## 功能
 
-- **多人聊天**：多房间、在线成员列表、加入/离开提示；聊天记录只存客户端本机，服务端不保存任何消息
-- **语音通话**：48kHz Opus（20ms 帧、约 32kbps、FEC 丢包重建、DTX 静音压缩），带宽约为裸 PCM 的 1/4；40–80ms 自适应抖动缓冲、成员独立音量（0–200%）、静音/挂断
-- **三端互通**：桌面端用 libopus，网页端用浏览器 WebCodecs 编解码 Opus，同房语音互通；不支持 WebCodecs 的浏览器自动回退旧 PCM
-- **在线更新**：客户端从当前服务器 `/update/version.json` 检查更新，SHA-256 校验、失败自动回滚
+- **房间系统**：房间名 + 房间密码进入；创建新房间需服务器密码验证（`CHAT_PASSWORD`，无默认值），房主可改房间密码、移出成员，房间清空后密码随之清除
+- **多人聊天**：在线成员列表、加入/离开提示；聊天记录只存客户端本机，服务端不保存任何消息
+- **语音通话**：48kHz Opus（20ms 帧、FEC 丢包重建、DTX 静音压缩），自适应抖动缓冲、成员独立音量、静音/挂断
+- **设备选择与热切换（v1.7.2）**：桌面端与网页端均可选择麦克风/扬声器，通话中切换只重启对应一侧，打开失败自动回退系统默认并提示，支持热插拔重新枚举
+- **三端互通**：桌面端用 libopus，网页端用浏览器 WebCodecs 编解码 Opus，同房语音互通
+- **在线更新与下载限流（v1.7.2）**：客户端从当前服务器 `/update/version.json` 检查更新，SHA-256 校验；安装包下载按真实客户端 IP 令牌桶限流（默认每分钟 5 次，`UPDATE_RATE_LIMIT` / `UPDATE_BURST` 可调）
 - **断线重连**：指数退避重连 + 应用层心跳半开检测
-- **安全与限流**：口令验证、令牌桶限流（按音频时长计费）、单 IP 登录失败锁定、Origin 校验、每客户端独立发送队列（慢接收端只丢自己的帧）
-
-## 架构
-
-```
-桌面客户端 (Win32) ─┐
-                    ├─ WebSocket (/ws) ─ 服务端 (aiohttp, 纯转发) ─ 同房间其他成员
-网页端 (单页 HTML) ─┘        │
-                             ├─ /        网页版页面
-                             ├─ /health  健康检查
-                             └─ /update/ 客户端版本清单与 exe 下载
-```
-
-- 握手时能力协商：`cap: {bin: true, opus: true}`；服务端按编码分发，Opus 帧（魔数 `0xA2`）只发给 Opus 客户端，旧 PCM 帧（魔数 `0xA1`）只发给旧客户端，同编码互通、聊天不受影响
-- 二进制语音帧：上行 `[魔数][seq:2B 大端][payload]`，下行 `[魔数][from:4B 大端][seq:2B 大端][payload]`
-- 服务端无数据库、无账号系统，房间状态全在内存，重启即清空
+- **安全与限流**：口令验证、令牌桶限流、单 IP 登录失败锁定、Origin 校验、每客户端独立发送队列
 
 ## 快速开始
 
-### 服务端
+### 服务端（Python）
 
 ```bash
 pip install -r server/requirements.txt
 cd server
-PORT=8000 CHAT_PASSWORD=换成你的口令 python server.py
+PORT=8000 CHAT_PASSWORD=<redacted> python server.py
 ```
 
-浏览器打开 `http://localhost:8000` 即可使用网页版。`CHAT_PASSWORD` 为必填环境变量，未设置时服务端拒绝启动。
+浏览器打开 `http://localhost:8000` 即可使用网页版。`CHAT_PASSWORD` 为必填环境变量，未设置时服务端拒绝启动。创建新房间需要该服务器密码，加入已有房间只需要房间密码。
 
 也可以用 Docker（仓库根目录自带 Dockerfile）：
 
 ```bash
 docker build -t lightchat .
 docker run -d --name lightchat --restart unless-stopped \
-  -p 8000:8000 -e CHAT_PASSWORD=换成你的口令 \
+  -p 8000:8000 -e CHAT_PASSWORD=<redacted> \
   -v /srv/lightchat/update:/app/update lightchat
 ```
 
-挂载 `update` 卷后，发版只需替换卷里的 `version.json` 和 exe，不用重建镜像或重启容器。
+### 服务端（C++ 原生，可选）
+
+`server/server_native.cpp` 为原生实现，内存占用更低；编译后需与 `index.html` 放在同一目录运行，同样必须设置 `CHAT_PASSWORD`：
+
+```bash
+g++ -std=c++17 -O2 -static -s server/server_native.cpp -o server_native
+CHAT_PASSWORD=<redacted> PORT=8000 ./server_native
+```
 
 ### 桌面客户端
 
@@ -63,51 +57,52 @@ cd client
 bash build.sh          # 产出 client/dist/轻量聊天室.exe
 ```
 
-首次启动手动填写服务器地址、昵称与口令（房间默认「大厅」），之后自动回填。
+首次启动手动填写服务器地址、昵称与口令，之后自动回填。
+
+### 安装向导（可选）
+
+```bash
+cd installer
+LIGHTCHAT_SERVER=<你的服务器域名> bash build_installer_native.sh
+```
+
+默认内嵌 `../client/dist/轻量聊天室.exe`，可用 `CLIENT_EXE` 指定其他客户端 exe。
 
 ## 仓库结构
 
 ```
 ├── README.md
-├── Dockerfile                  # 服务端镜像（python:3.10-slim + aiohttp，含健康检查）
-├── client/                     # 桌面客户端
-│   ├── native_client.cpp       # 单文件 Win32 客户端（登录/聊天/语音/在线更新）
-│   ├── build.sh                # MSYS2 UCRT64 构建脚本
-│   ├── app.manifest / resource.rc
-│   └── README.md               # 客户端详细说明与实测数据
-├── server/                     # 服务端 + 网页版
-│   ├── server.py               # aiohttp WebSocket 服务端（聊天/语音纯转发）
-│   ├── index.html              # 单页网页版（WebCodecs Opus、深色主题）
-│   ├── Dockerfile
-│   └── requirements.txt
-├── tools/
-│   ├── release.py              # 一键发版：改号→编译→生成清单→上传→线上校验
-│   └── restart_server.py       # 重启远端 server.py 并等待 /health
-└── docs/
-    └── 项目说明书.md
+├── Dockerfile                  # Python 服务端镜像
+├── UPLOAD-CHECKLIST.md         # 上传前检查清单（一致性/通用性/隐私）
+├── client/                     # 桌面客户端源码与构建脚本
+├── server/                     # Python/C++ 服务端 + 网页版
+├── installer/                  # 离线安装向导源码与构建脚本
+├── tools/                      # 发版/重启工具脚本
+└── docs/                       # 项目说明书
 ```
+
+exe、预览图、部署脚本与线上配置不进仓库；`update/` 发布目录通过卷挂载或运行时放入。
 
 ## 部署说明
 
-代码不写死任何域名：客户端首次启动手动填服务器地址，网页版走同源 `/ws`，检查更新与下载都从当前服务器的 `/update/` 拉取。
+代码不写死任何域名或服务器密码：客户端首次启动手动填服务器地址，网页版走同源 `/ws`，检查更新与下载都从当前服务器的 `/update/` 拉取。
 
-- 反向代理需支持 `/ws` 的 WebSocket Upgrade，建议读超时 ≥ 60s、关闭代理缓冲（Nginx: `proxy_buffering off`）
-- `/update/version.json` 已返回 `Cache-Control: no-store`，网关不要再做缓存
+- 反向代理需支持 `/ws` 的 WebSocket Upgrade，建议读超时 ≥ 60s、关闭代理缓冲
+- `/update/version.json` 返回 `Cache-Control: no-store`，网关不要再做缓存
 - 健康检查：`GET /health` 返回 `ok`
-- `server.py` 启动时把 `index.html` 读入内存，修改页面后需重启才生效；`update/` 清单每次请求重读，换客户端版本不用重启
-- 发版脚本的部署目标通过环境变量配置（`LIGHTCHAT_SSH_HOST` / `LIGHTCHAT_SSH_PORT` / `LIGHTCHAT_SSH_USER` / `LIGHTCHAT_KEY` / `LIGHTCHAT_REMOTE_UPDATE` / `LIGHTCHAT_PUBLIC_BASE`），仓库内不写死任何服务器地址
+- 发版脚本的部署目标通过环境变量配置，仓库内不写死任何服务器地址
 
 ## 注意事项
 
-- 客户端会在 exe 同目录写 `native_client_config.json`（含明文口令）与 `chat_history_<房间>.jsonl`，分发 exe 时请勿把这两个文件一起带走
+- 客户端会在 exe 同目录写 `native_client_config.json`（含明文口令）与聊天记录文件，分发 exe 时请勿把这些文件一起带走
 - 客户端在线更新只接受更高版本号，降级需手动覆盖安装
-- 语音互通：1.4.x Opus 客户端之间互通；更早的 1.3.x PCM 客户端与新版同房聊天正常、语音不互通，需全员升级
 
 ## 版本记录
 
+- **v1.7.2**（2026-12-25）：房间系统/房主完善；桌面端与网页端声音设备选择、通话中热切换与失败回退修复；安装包下载 IP 限流；同步 C++ 原生服务端与安装向导源码
 - **v1.5.2**（2026-12-20）：修复点挂断偶发卡死（WinMM 回调在途计数，关设备前等回调归零）
-- **v1.5.1**（2026-12-20）：修复抖动缓冲逐采样裁剪导致的说话电流声（整帧丢弃+淡入）；麦克风/扬声器设备下拉选择，通话中切换即生效；打开设备失败自动重试/枚举兜底并报系统错误原文
-- **v1.5.0**（2026-12-19）：采集端信号链升级——80Hz 高通 → RNNoise 降噪/VAD → AGC 自动增益 → 软限幅，治说话时电流声与音量不一致；DSP 参数可在配置文件调
-- **v1.4.1**（2026-12-19）：新增「退出房间」按钮；修复反复进出房间句柄/内存累积；网页端深色主题；新增发布/重启工具脚本
-- **v1.4.0**（2026-12-18）：语音升级 48kHz Opus（桌面端 libopus + 网页端 WebCodecs，服务端按 `cap.opus` 分发），带宽降至约 1/4
+- **v1.5.1**（2026-12-20）：修复抖动缓冲电流声；麦克风/扬声器设备下拉选择
+- **v1.5.0**（2026-12-19）：采集端信号链升级——80Hz 高通 → RNNoise 降噪/VAD → AGC → 软限幅
+- **v1.4.1**（2026-12-19）：新增「退出房间」按钮；网页端深色主题
+- **v1.4.0**（2026-12-18）：语音升级 48kHz Opus
 - **v1.3.x**：原生 Win32 客户端成型——语音通话、抖动缓冲与丢包补偿、成员独立音量、断线重连、在线更新

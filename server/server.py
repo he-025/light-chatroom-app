@@ -14,6 +14,12 @@
 端口: 默认 8000, 可用环境变量 PORT 修改(云平台部署时与容器端口保持一致)
 口令: 通过环境变量 CHAT_PASSWORD 设置(必填, 未设置时服务端拒绝启动)
 
+两级权限:
+  - 服务器密码(CHAT_PASSWORD): 固定存储在服务端, 验证通过才允许建立连接/创建或进入房间
+  - 房间密码: 每个房间独立, 由第一个创建该房间的用户设置(4~32 位), 服务端只存
+    PBKDF2 加盐摘要; 房主凭创建时下发的 owner_token 可修改房间密码, 其他人不可修改。
+    房间密码与房主身份保存在内存中(与房间列表一致), 服务端重启后房间需重新创建。
+
 语音链路优化(与客户端配套):
   - 每条连接只有一个发送者(sender task), 文本可靠、音频可丢; 慢客户端
     只影响自己的队列, 不再拖住同房间其他人。
@@ -26,10 +32,14 @@
 import asyncio
 import base64
 import binascii
+import hashlib
 import hmac
+import ipaddress
 import itertools
 import json
+import math
 import os
+import secrets
 import struct
 import time
 from collections import deque
@@ -40,8 +50,10 @@ from aiohttp import WSMsgType, web
 
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8000"))
-# 进入聊天室的口令, 部署时可用环境变量 CHAT_PASSWORD 覆盖
-ACCESS_PASSWORD = os.environ.get("CHAT_PASSWORD", "")
+# 创建新房间的服务器密码(加入已有房间不需要), 必须用 CHAT_PASSWORD 设置, 无默认值
+CREATE_PASSWORD = os.environ.get("CHAT_PASSWORD", "")
+if not CREATE_PASSWORD:
+    raise SystemExit("必须设置环境变量 CHAT_PASSWORD")
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_BYTES = (BASE_DIR / "index.html").read_bytes()
 
@@ -51,6 +63,19 @@ INDEX_BYTES = (BASE_DIR / "index.html").read_bytes()
 UPDATE_DIR = Path(os.environ.get("UPDATE_DIR", str(BASE_DIR / "update"))).resolve()
 UPDATE_MANIFEST = UPDATE_DIR / "version.json"
 UPDATE_MAX_SIZE = 120 * 1024 * 1024  # 安装包体积上限, 防止误发布超大文件
+# 下载限流: 仅限制 /update/<安装包> 大文件下载(version.json/首页/health/ws 不限)
+# 默认每个真实客户端 IP 每分钟 5 次、突发 5 次; 可用环境变量调整
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+UPDATE_RATE_LIMIT = max(1, _env_int("UPDATE_RATE_LIMIT", 5))
+UPDATE_BURST = max(1, _env_int("UPDATE_BURST", UPDATE_RATE_LIMIT))
+UPDATE_BUCKET_MAX = 10000
+_update_buckets = {}   # ip -> TokenBucket
 
 # ---------- 资源与限流上限 ----------
 MAX_CLIENTS = int(os.environ.get("MAX_CLIENTS", "300"))
@@ -68,8 +93,12 @@ AUDIO_BYTES_BURST, AUDIO_BYTES_RATE = 96 * 1024.0, 48 * 1024.0  # 正常约 21KB
 # 每条连接的音频发送队列上限(按音频时长), 超过就丢最旧帧, 保证延迟有界
 AUDIO_QUEUE_MS = float(os.environ.get("AUDIO_QUEUE_MS", "160"))
 MAX_TEXT_QUEUE = 400  # 文本/系统消息可靠队列上限, 防异常客户端撑爆内存
-# 单 IP 口令爆破防护: 60 秒内最多失败 10 次
+# 单 IP 口令爆破防护: 60 秒内最多失败 10 次(服务器密码与房间密码共用计数)
 JOIN_FAIL_LIMIT, JOIN_FAIL_WINDOW = 10, 60.0
+# 房间密码策略与内存上限(防止恶意创建大量房间撑爆内存)
+ROOM_PW_MIN, ROOM_PW_MAX = 4, 32
+MAX_ROOMS = int(os.environ.get("MAX_ROOMS", "2000"))
+ROOM_PW_ITERATIONS = 60_000
 
 # ---------- 音频帧约定 ----------
 # 两种编码同房共存、互不互通(服务端不转码), 按接收端能力分发:
@@ -89,6 +118,7 @@ BYTES_PER_SAMPLE = 2
 
 # ---------- 房间与连接管理 ----------
 rooms = {}          # room -> set(websocket)
+room_auth = {}      # room -> {"salt": bytes|None, "hash": bytes|None, "owner": token|None}
 clients = {}        # websocket -> {"id", "nickname", "room", "bin", "opus"}
 voice_members = {}  # room -> set(websocket), 正在语音通话的成员
 send_state = {}     # websocket -> 单一发送者状态(队列 + task)
@@ -118,6 +148,78 @@ class TokenBucket:
         return True
 
 
+def _valid_ip(s):
+    try:
+        ipaddress.ip_address(s.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _ip_is_private(ip):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
+
+
+def _header_ip_token(value, rightmost=False, skip_private=False):
+    parts = [p.strip() for p in value.split(",") if p.strip()]
+    valid = [p for p in parts if _valid_ip(p)]
+    if not valid:
+        return None
+    if skip_private:
+        for p in reversed(valid):
+            if not _ip_is_private(p):
+                return p
+        return None
+    return valid[-1] if rightmost else valid[0]
+
+
+def _update_client_ip(request):
+    """线上在 Sealos 网关之后: peer 为内网/回环时优先取网关写入的真实客户端 IP 头"""
+    peer = request.remote or "?"
+    if not _ip_is_private(peer):
+        return peer
+    for h in ("X-Envoy-External-Address", "X-Real-IP"):
+        v = request.headers.get(h, "")
+        if v:
+            ip = _header_ip_token(v)
+            if ip:
+                return ip
+    xff = request.headers.get("X-Forwarded-For", "")
+    if xff:
+        # 代理通常追加地址: 取最右侧公网 IP; 若全是内网取最左
+        ip = _header_ip_token(xff, skip_private=True)
+        if ip:
+            return ip
+        ip = _header_ip_token(xff)
+        if ip:
+            return ip
+    return peer
+
+
+def _update_rate_check(request):
+    """返回 0=放行; >0=需要等待的秒数(429 Retry-After)"""
+    ip = _update_client_ip(request)
+    now = time.monotonic()
+    tb = _update_buckets.get(ip)
+    if tb is None:
+        if len(_update_buckets) >= UPDATE_BUCKET_MAX:
+            for k in [k for k, v in _update_buckets.items() if now - v.updated > 600.0]:
+                _update_buckets.pop(k, None)
+            if len(_update_buckets) >= UPDATE_BUCKET_MAX:
+                _update_buckets.clear()
+        tb = TokenBucket(UPDATE_BURST, UPDATE_RATE_LIMIT / 60.0)
+        _update_buckets[ip] = tb
+    if tb.allow():
+        return 0
+    rate = UPDATE_RATE_LIMIT / 60.0
+    wait = max(1.0, (1.0 - tb.tokens) / rate) if rate > 0 else 60.0
+    return int(math.ceil(wait))
+
+
 def _ip_blocked(ip):
     q = _join_fails.get(ip)
     if not q:
@@ -138,6 +240,72 @@ def _record_join_fail(ip):
     if len(_join_fails) > 10000:
         for key in list(_join_fails)[:1000]:
             _join_fails.pop(key, None)
+
+
+def _hash_room_pw(password, salt):
+    """房间密码只保存加盐摘要, 不落明文"""
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt,
+                               ROOM_PW_ITERATIONS)
+
+
+def _verify_room_pw(password, meta):
+    if not meta or not meta.get("hash") or not meta.get("salt"):
+        return False
+    try:
+        calc = _hash_room_pw(password, meta["salt"])
+    except (UnicodeError, ValueError):
+        return False
+    return hmac.compare_digest(calc, meta["hash"])
+
+
+def _check_room_access(room, data):
+    """校验/创建房间权限。返回 (允许进入, 房主 owner_token|None, 错误信息, 错误码)。
+    规则:
+      - action=join: 房间必须已存在, 只校验房间密码
+      - action=create: 房间必须不存在, 先校验服务器密码 CREATE_PASSWORD, 再设置 4~32 位房间密码
+      - 无 action(auto): 房间存在按加入处理; 不存在按创建处理(需要 create_password)
+      - 房间清空时 finally 会删除 room_auth[room], 所以这里存在的都是仍有人的房间
+    """
+    meta = room_auth.get(room)
+    exists = meta is not None
+    action = data.get("action")
+    if action not in ("create", "join"):
+        action = "auto"
+    if action == "join" and not exists:
+        return False, None, "房间不存在, 请先创建房间", "room_not_found"
+    if action == "create" and exists:
+        return False, None, "房间已存在, 请直接加入", "room_exists"
+    has_pw_field = "room_password" in data
+    rp = data.get("room_password")
+    if not exists:
+        # 创建新房间: 必须先通过服务器密码验证, 防止公网被刷出大量房间
+        cp = data.get("create_password")
+        if not isinstance(cp, str) or not cp:
+            return False, None, "创建新房间需要输入服务器密码", "create_password_required"
+        if not hmac.compare_digest(cp, CREATE_PASSWORD):
+            return False, None, "服务器密码错误, 无法创建房间", "create_password_wrong"
+        if len(room_auth) >= MAX_ROOMS:
+            return False, None, "房间数量已达上限, 请稍后再试", "too_many_rooms"
+        if (not has_pw_field or not isinstance(rp, str) or not rp
+                or not (ROOM_PW_MIN <= len(rp) <= ROOM_PW_MAX)):
+            return (False, None,
+                    f"创建房间需设置 {ROOM_PW_MIN}~{ROOM_PW_MAX} 位房间密码",
+                    "bad_room_password")
+        salt = os.urandom(16)
+        token = secrets.token_urlsafe(24)
+        room_auth[room] = {"salt": salt, "hash": _hash_room_pw(rp, salt),
+                           "owner": token}
+        return True, token, None, None
+    if meta.get("hash") is None:
+        return True, None, None, None  # 无房间密码的兼容房间
+    if not has_pw_field:
+        return False, None, "该房间已设置房间密码, 请使用新版网页端进入", "legacy_blocked"
+    if not isinstance(rp, str) or not _verify_room_pw(rp, meta):
+        return False, None, "房间密码错误, 无法进入", "room_password_wrong"
+    tok = data.get("owner_token")
+    is_owner = bool(isinstance(tok, str) and meta.get("owner")
+                    and hmac.compare_digest(tok, meta["owner"]))
+    return True, (meta["owner"] if is_owner else None), None, None
 
 
 def _origin_allowed(request):
@@ -235,7 +403,10 @@ def broadcast(room, payload, exclude=None):
 def push_users(room):
     users = [clients[ws]["nickname"] for ws in rooms.get(room, ())
              if ws in clients]
-    broadcast(room, {"type": "users", "count": len(users), "users": users})
+    members = [{"id": clients[ws]["id"], "nickname": clients[ws]["nickname"]}
+               for ws in rooms.get(room, ()) if ws in clients]
+    broadcast(room, {"type": "users", "count": len(users),
+                     "users": users, "members": members})
 
 
 def push_voice(room):
@@ -331,6 +502,8 @@ async def ws_handler(request):
             if not isinstance(data, dict):
                 continue
             mtype = data.get("type")
+            if clients.get(ws, {}).get("kicked"):
+                continue   # 已被房主移出: 关闭前的残余消息一律忽略
 
             if mtype == "join":
                 if nickname:  # 已加入, 忽略重复 join
@@ -339,19 +512,23 @@ async def ws_handler(request):
                     reply({"type": "error",
                            "content": "尝试次数过多, 请稍后再试"})
                     continue
-                provided = data.get("password")
-                if (not isinstance(provided, str)
-                        or not hmac.compare_digest(provided, ACCESS_PASSWORD)):
-                    _record_join_fail(ip)
-                    reply({"type": "error", "content": "密码错误, 无法进入"})
-                    continue
-                _join_fails.pop(ip, None)
                 raw_nick = data.get("nickname")
                 raw_room = data.get("room")
                 nickname = (raw_nick.strip()[:MAX_NICK_LEN]
                             if isinstance(raw_nick, str) else "") or "匿名"
                 room = (raw_room.strip()[:MAX_ROOM_LEN]
                         if isinstance(raw_room, str) else "") or "大厅"
+                # 创建新房间需服务器密码(create_password), 加入已有房间只需房间密码
+                ok, owner_token, room_err, room_code = _check_room_access(room, data)
+                if not ok:
+                    if room_code in ("room_password_wrong", "create_password_wrong"):
+                        _record_join_fail(ip)
+                    err_msg = {"type": "error", "content": room_err}
+                    if room_code:
+                        err_msg["code"] = room_code
+                    reply(err_msg)
+                    continue
+                _join_fails.pop(ip, None)
                 # 能力协商: 客户端声明支持二进制音频帧, 服务端才给它发二进制。
                 # 未声明(旧客户端)一律走 JSON/base64, 长期兼容。
                 cap = data.get("cap")
@@ -361,8 +538,13 @@ async def ws_handler(request):
                                "room": room, "bin": supports_bin,
                                "opus": supports_opus}
                 rooms.setdefault(room, set()).add(ws)
-                reply({"type": "welcome", "id": clients[ws]["id"],
-                       "bin": supports_bin, "opus": supports_opus})
+                welcome = {"type": "welcome", "id": clients[ws]["id"],
+                           "bin": supports_bin, "opus": supports_opus,
+                           "owner": bool(owner_token),
+                           "has_room_password": bool(room_auth.get(room, {}).get("hash"))}
+                if owner_token:
+                    welcome["owner_token"] = owner_token
+                reply(welcome)
                 broadcast(room, {
                     "type": "system",
                     "content": f"{nickname} 加入了房间",
@@ -385,6 +567,27 @@ async def ws_handler(request):
                     "type": "chat", "nickname": nickname,
                     "content": content, "ts": ts,
                 })
+
+            # ---------- 房间权限: 仅房主可修改房间密码 ----------
+            elif mtype == "set_room_password" and nickname:
+                meta = room_auth.get(room)
+                token = data.get("owner_token")
+                new_pw = data.get("password")
+                if (not meta or not meta.get("owner") or not isinstance(token, str)
+                        or not hmac.compare_digest(token, meta["owner"])):
+                    reply({"type": "room_error",
+                           "content": "只有房主可以修改房间密码"})
+                elif (not isinstance(new_pw, str)
+                      or not (ROOM_PW_MIN <= len(new_pw) <= ROOM_PW_MAX)):
+                    reply({"type": "room_error",
+                           "content": f"房间密码需为 {ROOM_PW_MIN}~{ROOM_PW_MAX} 位"})
+                else:
+                    salt = os.urandom(16)
+                    meta["salt"] = salt
+                    meta["hash"] = _hash_room_pw(new_pw, salt)
+                    reply({"type": "room_pw_updated",
+                           "content": "房间密码已修改, 新成员需使用新密码进入"})
+                    print(f"[改房间密码] 房间「{room}」", flush=True)
 
             # ---------- 语音成员管理 ----------
             elif mtype == "voice_join" and nickname:
@@ -418,6 +621,44 @@ async def ws_handler(request):
                     seq = 0
                 relay_audio(room, ws, clients[ws]["id"], pcm, seq)
 
+            # ---------- 房主移出成员 ----------
+            elif mtype == "kick" and nickname:
+                meta = room_auth.get(room)
+                token = data.get("owner_token")
+                if (not meta or not meta.get("owner") or not isinstance(token, str)
+                        or not hmac.compare_digest(token, meta["owner"])):
+                    reply({"type": "room_error",
+                           "content": "只有房主可以移出成员"})
+                else:
+                    tid = data.get("target_id")
+                    try:
+                        tid = int(tid)
+                    except (TypeError, ValueError):
+                        tid = None
+                    target_ws = None
+                    for w in rooms.get(room, ()):
+                        if w in clients and clients[w]["id"] == tid:
+                            target_ws = w
+                            break
+                    if target_ws is None:
+                        reply({"type": "room_error",
+                               "content": "该成员已不在房间"})
+                    elif target_ws is ws:
+                        reply({"type": "room_error", "content": "不能移出自己"})
+                    else:
+                        tnick = clients[target_ws]["nickname"]
+                        clients[target_ws]["kicked"] = True
+                        enqueue(target_ws, json.dumps({
+                            "type": "kicked", "content": "你已被房主移出房间",
+                        }, ensure_ascii=False))
+                        async def _close_kicked(w):
+                            await asyncio.sleep(0.15)
+                            if not w.closed:
+                                await w.close()
+                        asyncio.create_task(_close_kicked(target_ws))
+                        print(f"[移出] {tnick} <- 房间「{room}」(房主 {nickname})",
+                              flush=True)
+
             # 旧版 WebRTC 客户端的信令兼容, 当前 WSS 语音方案不使用
             elif mtype == "signal" and nickname:
                 target = data.get("target")
@@ -434,6 +675,7 @@ async def ws_handler(request):
                         break
     finally:
         if nickname and room:
+            was_kicked = bool(clients.get(ws, {}).get("kicked"))
             was_voice = ws in voice_members.get(room, set())
             voice_members.get(room, set()).discard(ws)
             rooms.get(room, set()).discard(ws)
@@ -442,14 +684,18 @@ async def ws_handler(request):
                 push_voice(room)
             broadcast(room, {
                 "type": "system",
-                "content": f"{nickname} 离开了房间",
+                "content": (f"{nickname} 已被房主移出房间" if was_kicked
+                            else f"{nickname} 离开了房间"),
                 "ts": time.time(),
             })
             push_users(room)
-            # 空房间及时清理, 防止长期运行内存增长
+            # 空房间及时清理, 防止长期运行内存增长; 房间内所有人都离开后
+            # 一并清除房间密码与房主凭据, 下次进入按新房间重新创建
             if not rooms.get(room):
                 rooms.pop(room, None)
                 voice_members.pop(room, None)
+                if room_auth.pop(room, None) is not None:
+                    print(f"[清空] 房间「{room}」已无人, 已清除房间密码", flush=True)
             print(f"[离开] {nickname} <- 房间「{room}」", flush=True)
         # 取消该连接唯一的发送者, 避免 task 泄漏
         _drop_send_state(ws)
@@ -493,10 +739,23 @@ async def update_version_handler(request):
 
 async def update_file_handler(request):
     """按清单白名单流式下发安装包: 不整包读入内存, 支持 Range 断点续传"""
+    retry_after = _update_rate_check(request)
+    if retry_after:
+        headers = dict(NO_STORE)
+        headers["Retry-After"] = str(retry_after)
+        return web.Response(status=429, text="请求过于频繁，请稍后再试",
+                            content_type="text/plain", charset="utf-8",
+                            headers=headers)
     name = request.match_info.get("name", "")
     manifest = read_manifest()
+    allowed = set()
+    if manifest:
+        for key in ("file", "installer"):
+            val = manifest.get(key)
+            if isinstance(val, str) and val:
+                allowed.add(val)
     if (not name or name in (".", "..") or "/" in name or "\\" in name
-            or not manifest or name != manifest.get("file")):
+            or name not in allowed):
         raise web.HTTPNotFound(text="not found", content_type="text/plain")
     target = UPDATE_DIR / name
     try:
@@ -531,8 +790,6 @@ def create_app():
 def main():
     print(f"聊天室已启动, 监听 {HOST}:{PORT}", flush=True)
     print(f"  本机打开 http://localhost:{PORT}", flush=True)
-    if not ACCESS_PASSWORD:
-        raise SystemExit("未设置环境变量 CHAT_PASSWORD, 请先设置进入聊天室的口令再启动")
     web.run_app(create_app(), host=HOST, port=PORT,
                 access_log=None, print=None)
 

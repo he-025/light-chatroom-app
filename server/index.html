@@ -7,6 +7,19 @@
 <meta name="theme-color" content="#EEF1F7">
 <link rel="icon" href="data:,">
 <title>轻量多人聊天室</title>
+<div id="createMask" role="dialog" aria-modal="true" aria-labelledby="createTitle">
+  <div class="modal-card">
+    <h3 id="createTitle">创建新房间</h3>
+    <p>该房间不存在。创建新房间需要输入服务器密码验证，验证通过后填写的房间密码会设为该房间的密码。</p>
+    <input id="createPwd" type="password" maxlength="64" placeholder="服务器密码" autocomplete="off">
+    <div class="modal-err" id="createErr" role="alert"></div>
+    <div class="modal-actions">
+      <button type="button" id="createCancel">取消</button>
+      <button type="button" id="createOk">验证并创建</button>
+    </div>
+  </div>
+</div>
+
 <script>
 /* 首屏前套用主题, 避免闪白 (只读 localStorage / 系统偏好) */
 (function () {
@@ -66,6 +79,7 @@
     --spec: rgba(255,255,255,.14);
     --glass-hi: linear-gradient(180deg, rgba(255,255,255,.54), rgba(255,255,255,.42));
     --glass-solid-fallback: rgba(255,255,255,.88);
+    --modal-bg: #FFFFFF;
 
     /* 投影 (全页只有这 4 个) */
     --sh-1: 0 1px 2px rgba(16,24,40,.06);
@@ -142,6 +156,7 @@
     --spec: rgba(255,255,255,.08);
     --glass-hi: linear-gradient(180deg, rgba(58,58,64,.66), rgba(42,42,50,.56));
     --glass-solid-fallback: rgba(22,22,28,.90);
+    --modal-bg: #17171D;
     --sh-1: 0 1px 2px rgba(0,0,0,.40);
     --sh-2: 0 10px 28px -12px rgba(0,0,0,.60), 0 1px 2px rgba(0,0,0,.40);
     --sh-3: 0 28px 70px -28px rgba(0,0,0,.75), 0 2px 6px rgba(0,0,0,.45);
@@ -326,11 +341,11 @@
   :focus-visible { outline: 2px solid var(--blue-text); outline-offset: 3px; }
   #text:focus-visible, #login input:focus-visible { outline: none; }
 
-  /* 族 A 主按钮: #joinBtn / #send / #voiceJoin */
-  #joinBtn, #send, #voiceJoin { background: var(--blue-fill); color: var(--text-on-accent); font-weight: 600; }
-  #joinBtn, #send { box-shadow: var(--sh-cta); }
-  /* 族 B 次级键(蓝字): #export / .eye / #voiceMute */
-  #export, .eye, #voiceMute { background: var(--fill-ctrl); color: var(--blue-text); }
+  /* 族 A 主按钮: #createBtn / #send / #voiceJoin */
+  #createBtn, #send, #voiceJoin { background: var(--blue-fill); color: var(--text-on-accent); font-weight: 600; }
+  #createBtn, #send { box-shadow: var(--sh-cta); }
+  /* 族 B 次级键(蓝字): #joinBtn / #export / .eye / #voiceMute / #roomMembersBtn */
+  #joinBtn, #export, .eye, #voiceMute, #roomMembersBtn, #deviceBtn { background: var(--fill-ctrl); color: var(--blue-text); }
   /* 族 C 中性键: #exitRoom */
   #exitRoom { background: var(--fill-ctrl); color: var(--text-2); }
   /* 族 D 琥珀键: #voiceTest */
@@ -339,8 +354,8 @@
   #voiceLeave { background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl); color: var(--red); }
 
   @media (hover: hover) and (pointer: fine) {
-    #joinBtn:hover, #send:hover, #voiceJoin:hover { background-color: var(--blue-press); }
-    #export:hover, .eye:hover, #voiceMute:hover { background: var(--fill-ctrl-hi); }
+    #createBtn:hover, #send:hover, #voiceJoin:hover { background-color: var(--blue-press); }
+    #joinBtn:hover, #export:hover, .eye:hover, #voiceMute:hover, #roomMembersBtn:hover, #deviceBtn:hover { background: var(--fill-ctrl-hi); }
     #exitRoom:hover { background: var(--fill-ctrl-hi); }
     #voiceTest:hover { background: linear-gradient(var(--amber-hi), var(--amber-hi)), var(--fill-ctrl-hi); }
     #voiceLeave:hover { background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl-hi); }
@@ -397,8 +412,26 @@
   #login input:-webkit-autofill { -webkit-text-fill-color: var(--text-1); transition: background-color 99999s ease-out; }
   .eye { position: relative; flex: none; height: 32px; margin-right: 8px; padding: 0 11px; border-radius: 999px; font-size: 13px; font-weight: 600; }
   .eye::after { content: ''; position: absolute; inset: -6px 0; border-radius: inherit; }
-  #joinBtn { width: 100%; height: 50px; border-radius: 999px; font-size: 17px; font-weight: 600; margin-bottom: 12px; }
+  .login-actions { display: flex; gap: 10px; margin-bottom: 12px; }
+  .login-actions button { flex: 1 1 0; height: 50px; border-radius: 999px; font-size: 16px; font-weight: 700; }
   #loginErr { color: var(--red); font-size: 13px; text-align: center; min-height: 18px; }
+  .login-hint { font-size: 12px; line-height: 1.5; color: var(--text-2); margin: -8px 2px 12px; text-align: center; }
+  .login-hint b { color: var(--text-1); font-weight: 600; }
+  #envTip { display: none; margin: 0 2px 12px; padding: 8px 10px; border-radius: 12px; background: var(--red-tint); color: var(--red); font-size: 12px; line-height: 1.45; text-align: left; }
+  #roomPwdBtn { display: none; background: var(--fill-ctrl); color: var(--blue-text); }
+  #roomMembersBtn { display: none; }
+  #modalMask, #createMask { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 18px; background: rgba(0,0,0,.42); }
+  #modalMask.show, #createMask.show { display: flex; }
+  .modal-card { width: 100%; max-width: 340px; padding: 20px 18px 16px; border-radius: 24px; background: var(--modal-bg); box-shadow: var(--sh-3); }
+  .modal-card h3 { font-size: 17px; font-weight: 700; color: var(--text-1); margin-bottom: 6px; }
+  .modal-card p { font-size: 13px; line-height: 1.5; color: var(--text-2); margin-bottom: 12px; }
+  .modal-card input { width: 100%; height: 46px; padding: 0 14px; border: 0; border-radius: 14px; background: var(--fill-1); color: var(--text-1); font: inherit; font-size: 16px; outline: 2px solid transparent; }
+  .modal-card input:focus { outline-color: var(--blue-text); }
+  .modal-err { min-height: 18px; margin-top: 6px; font-size: 12px; color: var(--red); }
+  .modal-actions { display: flex; gap: 10px; margin-top: 8px; }
+  .modal-actions button { flex: 1; height: 42px; border-radius: 999px; font-size: 15px; font-weight: 600; }
+  #modalCancel, #createCancel { background: var(--fill-1); color: var(--text-1); }
+  #modalOk, #createOk { background: var(--blue-fill); color: var(--text-on-accent); }
 
   /* ---------- 聊天 ---------- */
   #chat { display: none; flex: 1; flex-direction: column; min-height: 0; gap: 10px; }
@@ -467,6 +500,11 @@
   .diagval { width: 40px; flex: none; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); }
   #peerState { font-size: 12px; color: var(--text-2); }
 
+  #memberPanel { line-height: 1.5; }
+  #memberPanel .mp-head { font-weight: 600; color: var(--text-1); margin-bottom: 4px; }
+  #memberPanel .mp-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  #memberPanel .mp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-1); }
+  #memberPanel .mp-kick { flex: none; height: 28px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl); color: var(--red); }
   #volumePanel { line-height: 1.4; }
   #volumePanel > span:first-child { font-weight: 600; }
   #volumePanel span { overflow-wrap: anywhere; }
@@ -483,6 +521,18 @@
   #volumePanel input[type=range]::-moz-range-track { height: 6px; border-radius: 999px; background: var(--fill-1); }
   #volumePanel input[type=range]::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--blue-fill); }
   #volumePanel input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--blue-fill); }
+  #devicePanel { line-height: 1.4; }
+  #devicePanel .dp-head { font-weight: 600; color: var(--text-1); margin-bottom: 2px; }
+  #devicePanel .dp-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  #devicePanel .dp-row label { flex: none; width: 52px; font-size: 12px; color: var(--text-2); }
+  #devicePanel select {
+    flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 12px;
+    border: 1px solid var(--rim-line); background: var(--fill-ctrl); color: var(--text-1);
+    font: inherit; font-size: 13px; outline: none;
+  }
+  #devicePanel select:focus-visible { outline: 2px solid var(--blue-text); outline-offset: 1px; }
+  #devicePanel select:disabled { opacity: .55; }
+  #devicePanel .dp-hint { margin-top: 6px; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
 
   /* ---------- 消息区 (透明, 气泡不做 backdrop) ---------- */
   #messages {
@@ -630,7 +680,7 @@
     #status, .eye, #export, #send, #themeBtn, #joinBtn, #voicebar button, #updateTip {
       border: 1px solid CanvasText;
     }
-    #joinBtn, #send, #voiceJoin { border-color: ButtonText; }
+    #createBtn, #send, #voiceJoin { border-color: ButtonText; }
     .glass::after { background: none; }
     .login-mark, header h1::before { border: 1px solid CanvasText; }
     .vmember.speaking { outline: 2px solid Highlight; outline-offset: -2px; }
@@ -669,6 +719,7 @@
         <h2>进入聊天室</h2>
         <p>昵称、房间与聊天记录只保存在这台设备</p>
       </div>
+      <div id="envTip" role="note"></div>
       <div class="login-group">
         <div class="field">
           <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg></span>
@@ -679,12 +730,16 @@
           <input id="room" aria-label="房间名（留空默认大厅）" placeholder="房间名（默认：大厅）" maxlength="20" autocomplete="off">
         </div>
         <div class="field">
-          <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg></span>
-          <input id="password" aria-label="进入密码" type="password" placeholder="进入密码" maxlength="30" autocomplete="off">
-          <button type="button" class="eye" id="pwdToggle" aria-label="显示密码" title="显示或隐藏密码">显示</button>
+          <span class="field-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="15.5" r="4"/><path d="M11.5 12.5 20 4m-3 0h3v3m-5 2 2 2"/></svg></span>
+          <input id="roomPwd" aria-label="房间密码" type="password" placeholder="房间密码（4~32 位）" maxlength="32" autocomplete="off">
+          <button type="button" class="eye" id="roomPwdToggle" aria-label="显示房间密码" title="显示或隐藏房间密码">显示</button>
         </div>
       </div>
-      <button id="joinBtn" type="button">进入聊天室</button>
+      <div class="login-hint"><b>创建房间</b>需输入服务器密码验证并设置房间密码（你成为房主）；<b>加入房间</b>凭房间名 + 房间密码进入已有房间；房间内所有人离开后房间密码会被清空。</div>
+      <div class="login-actions">
+        <button id="createBtn" type="button">创建房间</button>
+        <button id="joinBtn" type="button">加入房间</button>
+      </div>
       <div id="loginErr" role="alert"></div>
     </div>
   </div>
@@ -696,6 +751,9 @@
         <button id="voiceMute" type="button">静音</button>
         <button id="voiceLeave" type="button">挂断</button>
         <button id="voiceTest" type="button">🔈 测试扬声器</button>
+        <button id="deviceBtn" type="button" title="选择麦克风 / 扬声器">🎛 设备</button>
+        <button id="roomMembersBtn" type="button">👥 成员</button>
+        <button id="roomPwdBtn" type="button">🔑 改房间密码</button>
         <span id="voiceList">语音通话未开启</span>
       </div>
       <button id="exitRoom" type="button">退出房间</button>
@@ -706,6 +764,13 @@
       <div id="peerState">语音状态: 未加入</div>
     </div>
     <div id="volumePanel" class="card-float" style="display:none"></div>
+    <div id="memberPanel" class="card-float" style="display:none"></div>
+    <div id="devicePanel" class="card-float" style="display:none">
+      <div class="dp-head">声音设备（仅本机）</div>
+      <div class="dp-row"><label for="micSelect">麦克风</label><select id="micSelect" aria-label="选择麦克风"><option value="">系统默认</option></select></div>
+      <div class="dp-row"><label for="spkSelect">扬声器</label><select id="spkSelect" aria-label="选择扬声器"><option value="">系统默认</option></select></div>
+      <div class="dp-hint" id="deviceHint"></div>
+    </div>
     <div id="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="聊天消息" tabindex="0"></div>
     <div id="bar" class="glass">
       <input id="text" aria-label="输入消息" placeholder="输入消息，回车发送" maxlength="500" autocomplete="off">
@@ -720,9 +785,26 @@
   </div>
 </div>
 
+<div id="modalMask" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-card">
+    <h3 id="modalTitle">修改房间密码</h3>
+    <p>只有房主可以修改。修改后新成员须使用新密码进入房间，已在线成员不受影响。</p>
+    <input id="modalInput" type="password" maxlength="32" placeholder="新房间密码（4~32 位）" autocomplete="off">
+    <div class="modal-err" id="modalErr" role="alert"></div>
+    <div class="modal-actions">
+      <button type="button" id="modalCancel">取消</button>
+      <button type="button" id="modalOk">确认修改</button>
+    </div>
+  </div>
+</div>
+
 <script>
 
 let ws = null, myName = "", myRoom = "", myId = 0;
+let myOwnerToken = "", isRoomOwner = false;   // 房主凭据(仅存本机): 创建房间时由服务端下发
+let joinMode = "join", lastCreatePwd = "";    // 当前连接方式: join 加入 / create 创建(需服务器密码)
+let roomMembers = [];                         // 在线成员 [{id, nickname}] (最近一次 users 推送)
+const ownerKey = () => "lightchat_room_owner_" + location.host + "_" + myRoom;
 const log = [];  // 本页消息, 用于导出; 持久化在 localStorage
 /* 消息区最多保留的显示行数(与桌面客户端一致): 超出时从头部裁掉最旧的 DOM 节点,
    否则长会话里每条消息 3 个节点会无限累积, 这是网页版最大的内存增长点 */
@@ -823,7 +905,7 @@ function scheduleReconnect() {
 }
 
 function openSocket() {
-  const pwd = $("password").value;
+  const roomPwd = $("roomPwd").value;
   // 防止重复点击加入导致同一页面残留多条连接
   if (ws) { ws.onclose = null; try { ws.close(); } catch (_) {} ws = null; }
   try {
@@ -839,9 +921,15 @@ function openSocket() {
     // 能力协商: 声明二进制帧 + Opus(浏览器支持 WebCodecs 时)。
     // 服务端按 cap 分组下发: Opus 帧只给声明 opus 的端, 与新版桌面端互通;
     // 旧服务端忽略 cap.opus, 回退到 PCM 8kHz 二进制帧。
-    ws.send(JSON.stringify({type: "join", nickname: myName,
-                            room: myRoom, password: pwd,
-                            cap: {bin: 1, opus: webcodecsReady() ? 1 : 0}}));
+    const joinMsg = {type: "join", nickname: myName,
+                     room: myRoom, room_password: roomPwd, action: joinMode,
+                     cap: {bin: 1, opus: webcodecsReady() ? 1 : 0}};
+    if (joinMode === "create") {
+      if (lastCreatePwd) joinMsg.create_password = lastCreatePwd;
+    } else if (myOwnerToken) {
+      joinMsg.owner_token = myOwnerToken;
+    }
+    ws.send(JSON.stringify(joinMsg));
   };
   ws.onerror = () => {
     setStatus("未连接");
@@ -860,21 +948,42 @@ function openSocket() {
     try { m = JSON.parse(e.data); } catch (_) { return; }
     if (!m || typeof m !== "object") return;
     if (m.type === "error") {
-      // 密码错误: 留在登录页并提示, 不再自动重连
+      // 密码/房间不存在等错误: 留在登录页并提示, 不再自动重连
       everJoined = false;
+      const code = m.code || "";
+      if (ws) ws.close();
+      if (code === "create_password_wrong" || code === "create_password_required") {
+        // 创建房间的服务器密码错误: 重新弹出服务器密码输入框, 保留已填的房间信息
+        lastCreatePwd = "";
+        openCreateModal(code === "create_password_wrong" ? "服务器密码错误，请重新输入" : "请输入服务器密码");
+        return;
+      }
       $("loginErr").textContent = m.content;
-      ws.close();
       return;
     }
     if (m.type === "welcome") {
       myId = m.id;
       binAudio = !!m.bin;
       opusAudio = !!m.opus && webcodecsReady();
+      isRoomOwner = !!m.owner;
+      if (isRoomOwner && m.owner_token) {
+        myOwnerToken = m.owner_token;
+        try { localStorage.setItem(ownerKey(), myOwnerToken); } catch (_) {}
+      } else if (!isRoomOwner) {
+        myOwnerToken = "";
+      }
+      $("roomPwdBtn").style.display = isRoomOwner ? "inline-block" : "none";
+      $("roomMembersBtn").style.display = "inline-block";
+      $("roomMembersBtn").textContent = "👥 成员";
+      roomMembers = [];
+      $("memberPanel").style.display = "none";
+      // 创建成功后后续重连按加入已有房间处理(携带本机保存的 owner_token)
+      joinMode = "join"; lastCreatePwd = "";
       everJoined = true;
       reconnectDelay = 1;
       $("login").style.display = "none";
       $("chat").style.display = "flex";
-      setStatus(`房间「${myRoom}」· ${myName}`);
+      setStatus(`房间「${myRoom}」· ${myName}${isRoomOwner ? " · 房主" : ""}`);
       syncLens();   // 登录卡隐藏 / 输入栏出现: 透镜目标几何变化, 重算一次
       syncVoiceFade();   // 语音条从隐藏→显示: 重算是否需要横滑渐隐
       if (!historyLoaded) {   // 重连不重复加载本机记录
@@ -901,9 +1010,25 @@ function openSocket() {
     } else if (m.type === "system") {
       addSys(m.content);
     } else if (m.type === "users") {
+      roomMembers = Array.isArray(m.members) ? m.members : [];
+      $("roomMembersBtn").textContent = "👥 成员 (" + (m.count || roomMembers.length || 0) + ")";
       if ($("chat").style.display === "flex") {
-        setStatus(`房间「${myRoom}」· ${myName} · 在线 ${m.count} 人`);
+        setStatus(`房间「${myRoom}」· ${myName}${isRoomOwner ? " · 房主" : ""} · 在线 ${m.count} 人`);
       }
+      if ($("memberPanel").style.display !== "none") renderMemberPanel();
+    } else if (m.type === "kicked") {
+      // 被房主移出房间: 回到登录页并提示
+      const why = m.content || "你已被房主移出房间";
+      everJoined = false;
+      exitRoom();
+      $("loginErr").textContent = why;
+      return;
+    } else if (m.type === "room_error") {
+      $("modalErr").textContent = m.content || "操作失败";
+      addSys("房间权限: " + (m.content || "操作失败"));
+    } else if (m.type === "room_pw_updated") {
+      closePwdModal();
+      addSys("✅ " + (m.content || "房间密码已修改"));
     } else if (m.type === "voice") {
       onVoiceList(m.members);
     } else if (m.type === "audio") {
@@ -912,15 +1037,91 @@ function openSocket() {
   };
 }
 
-$("joinBtn").onclick = () => {
+function validateLoginFields() {
   myName = $("nickname").value.trim() || "匿名";
   myRoom = $("room").value.trim() || "大厅";
+  const rp = $("roomPwd").value;
+  if (rp.length < 4 || rp.length > 32) {
+    $("loginErr").textContent = "房间密码需为 4~32 位（创建或加入房间都需要）";
+    $("roomPwd").focus();
+    return false;
+  }
+  return true;
+}
+function beginConnect(mode, createPwd) {
+  try { myOwnerToken = localStorage.getItem(ownerKey()) || ""; } catch (_) { myOwnerToken = ""; }
+  isRoomOwner = false;
   historyCache = null;   // 进入房间时重置历史缓存(按房间重新读取)
   $("loginErr").textContent = "";
   setStatus("连接中...");
   everJoined = false; historyLoaded = false; reconnectDelay = 1;
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  joinMode = mode === "create" ? "create" : "join";
+  lastCreatePwd = (joinMode === "create" && createPwd) ? createPwd : "";
+  if (joinMode === "create") myOwnerToken = "";   // 新房间不带旧房主凭据
   openSocket();
+}
+$("joinBtn").onclick = () => {
+  if (!validateLoginFields()) return;
+  beginConnect("join", "");
+};
+/* ---------- 创建房间: 输入服务器密码验证 ---------- */
+function openCreateModal(errText) {
+  $("createPwd").value = "";
+  $("createErr").textContent = errText || "";
+  $("createMask").classList.add("show");
+  setTimeout(() => { try { $("createPwd").focus(); } catch (_) {} }, 30);
+}
+function closeCreateModal() { $("createMask").classList.remove("show"); }
+$("createCancel").onclick = closeCreateModal;
+$("createMask").addEventListener("click", e => { if (e.target === $("createMask")) closeCreateModal(); });
+$("createPwd").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) $("createOk").click();
+  if (e.key === "Escape") closeCreateModal();
+});
+$("createOk").onclick = () => {
+  const cp = $("createPwd").value;
+  if (!cp) { $("createErr").textContent = "请输入服务器密码"; $("createPwd").focus(); return; }
+  closeCreateModal();
+  beginConnect("create", cp);
+};
+$("createBtn").onclick = () => {
+  if (!validateLoginFields()) return;
+  $("loginErr").textContent = "";
+  openCreateModal("");
+};
+/* ---------- 在线成员面板 / 房主移出成员 ---------- */
+function renderMemberPanel() {
+  const panel = $("memberPanel");
+  panel.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "mp-head";
+  head.textContent = "在线成员（" + roomMembers.length + "）";
+  panel.appendChild(head);
+  roomMembers.forEach(m => {
+    const row = document.createElement("div");
+    row.className = "mp-row";
+    const name = document.createElement("span");
+    name.className = "mp-name";
+    name.textContent = m.nickname + (m.id === myId ? "（我）" : "");
+    row.appendChild(name);
+    if (isRoomOwner && m.id !== myId) {
+      const kb = document.createElement("button");
+      kb.type = "button"; kb.className = "mp-kick"; kb.textContent = "移出";
+      kb.setAttribute("aria-label", "移出成员 " + m.nickname);
+      kb.onclick = () => {
+        if (!ws || ws.readyState !== 1) return;
+        ws.send(JSON.stringify({type: "kick", target_id: m.id, owner_token: myOwnerToken}));
+      };
+      row.appendChild(kb);
+    }
+    panel.appendChild(row);
+  });
+}
+$("roomMembersBtn").onclick = () => {
+  const panel = $("memberPanel");
+  if (panel.style.display === "none") { renderMemberPanel(); panel.style.display = "block"; }
+  else panel.style.display = "none";
 };
 
 function sendText() {
@@ -935,7 +1136,7 @@ $("text").addEventListener("keydown", e => {
   // 中文输入法回车上屏时不发送 (!isComposing / keyCode 229 双重判断)
   if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) sendText();
 });
-["nickname", "room", "password"].forEach(id => $(id).addEventListener("keydown", e => {
+["nickname", "room", "roomPwd"].forEach(id => $(id).addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) $("joinBtn").click();
 }));
 
@@ -1088,6 +1289,123 @@ registerProcessor('chatroom-playback', ChatroomPlayback);
 `;
 
 function ensureCtx() { return window.AudioContext || window.webkitAudioContext; }
+
+/* ---------- 麦克风兼容层(安卓/旧版浏览器) ----------
+   安卓 Chrome 在非 HTTPS 页面或旧 WebView 中 navigator.mediaDevices 可能是
+   undefined(旧接口为 navigator.webkitGetUserMedia), 之前直接读
+   navigator.mediaDevices.getUserMedia 会抛 "reading 'getUserMedia'"。 */
+function hasMicApi() {
+  try {
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function") return true;
+  } catch (_) {}
+  return !!(navigator.getUserMedia || navigator.webkitGetUserMedia
+            || navigator.mozGetUserMedia || navigator.msGetUserMedia);
+}
+function isSecurePage() {
+  if (window.isSecureContext === true) return true;
+  if (location.protocol === "https:") return true;
+  return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname || "");
+}
+function micEnvHint() {
+  if (!isSecurePage())
+    return "当前页面不是 HTTPS 安全连接，安卓/iOS 浏览器会禁用麦克风。请改用 https:// 开头的地址打开本页。";
+  return "当前浏览器不支持麦克风采集：请使用最新版 Chrome / Edge 打开；微信内请点右上角「…」选择「在浏览器中打开」。";
+}
+async function requestMic(constraints) {
+  let md = null;
+  try { md = navigator.mediaDevices; } catch (_) {}
+  if (md && typeof md.getUserMedia === "function") {
+    try { return await md.getUserMedia(constraints); }
+    catch (e) {
+      // 部分安卓机型对 channelCount/sampleRate 等约束敏感: 退回最简约束重试一次
+      // (指定了 deviceId 时不回退, 由调用方按"所选设备->系统默认"处理, 避免切错设备)
+      const hasDevice = !!(constraints && constraints.audio && constraints.audio.deviceId);
+      if (!hasDevice && e && (e.name === "OverconstrainedError" || e.name === "NotSupportedError" || e.name === "TypeError"))
+        return await md.getUserMedia({audio: true});
+      throw e;
+    }
+  }
+  const legacy = navigator.getUserMedia || navigator.webkitGetUserMedia
+              || navigator.mozGetUserMedia || navigator.msGetUserMedia;
+  if (!legacy) { const err = new Error(micEnvHint()); err.name = "UnsupportedError"; throw err; }
+  return await new Promise((resolve, reject) => {
+    let done = false;
+    const ok = st => { if (!done) { done = true; resolve(st); } };
+    const bad = e => { if (!done) { done = true; reject(e || new Error("麦克风不可用")); } };
+    try {
+      const ret = legacy.call(navigator, {audio: true}, ok, bad);
+      if (ret && typeof ret.then === "function") ret.then(ok, bad);
+    } catch (e) { bad(e); }
+  });
+}
+function micErrorText(e) {
+  const name = (e && e.name) || "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError")
+    return "麦克风权限被拒绝或被浏览器限制：请点地址栏左侧「锁 / 设置」允许麦克风后重试；微信内请点右上角「在浏览器中打开」。";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError")
+    return "未检测到可用的麦克风设备。";
+  if (name === "NotReadableError" || name === "TrackStartError")
+    return "麦克风被其他应用占用或硬件异常，请关闭占用麦克风的应用后重试。";
+  if (name === "UnsupportedError")
+    return (e && e.message) || micEnvHint();
+  if (name === "OverconstrainedError")
+    return "当前麦克风不支持所需音频参数，请更换设备或浏览器后重试。";
+  return (e && (e.message || e.name)) || "未知错误";
+}
+(function micEnvCheck() {
+  const el = $("envTip");
+  if (!el) return;
+  if (!isSecurePage()) {
+    el.textContent = "⚠️ 当前不是 HTTPS 连接：手机浏览器会禁用麦克风，语音将无法使用，请改用 https:// 地址打开。";
+    el.style.display = "block";
+  } else if (!hasMicApi()) {
+    el.textContent = "⚠️ 当前浏览器不支持麦克风采集：请使用新版 Chrome / Edge；微信内请点右上角「在浏览器中打开」。";
+    el.style.display = "block";
+  }
+})();
+
+/* 回退 PCM 统一为 8kHz/16bit/单声道(与服务端及旧客户端约定一致):
+   采集端 48k -> 8k 做 6:1 均值降采样, 播放端 8k -> 48k 做线性插值。 */
+function downsamplePcm48To8(u8) {
+  const n = u8.byteLength >> 1;
+  const out = new Int16Array(160);
+  if (n <= 0) return new Uint8Array(out.buffer);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const step = n / 160;
+  for (let i = 0; i < 160; i++) {
+    const a = Math.floor(i * step);
+    const b = Math.max(a + 1, Math.min(n, Math.floor((i + 1) * step)));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += dv.getInt16(j * 2, true);
+    const v = Math.round(sum / (b - a));
+    out[i] = v < -32768 ? -32768 : (v > 32767 ? 32767 : v);
+  }
+  return new Uint8Array(out.buffer);
+}
+function downsampleFloatToPcm8k(ch, rate) {
+  const out = new Int16Array(160);
+  const step = (rate || 48000) / 8000;
+  for (let i = 0; i < 160; i++) {
+    const a = Math.floor(i * step);
+    const b = Math.max(a + 1, Math.min(ch.length, Math.floor((i + 1) * step)));
+    let sum = 0, cnt = 0;
+    for (let j = a; j < b; j++) { sum += ch[j]; cnt++; }
+    let v = cnt ? sum / cnt : 0;
+    v = v < -1 ? -1 : (v > 1 ? 1 : v);
+    out[i] = v < 0 ? v * 0x8000 : v * 0x7FFF;
+  }
+  return new Uint8Array(out.buffer);
+}
+function upsamplePcm8To48(buf) {
+  const i16 = new Int16Array(buf);
+  if (i16.length !== 160) return buf;
+  const out = new Int16Array(960);
+  for (let i = 0; i < 960; i++) {
+    const pos = i / 6, a = Math.floor(pos), b = Math.min(a + 1, 159), f = pos - a;
+    out[i] = Math.round(i16[a] * (1 - f) + i16[b] * f);
+  }
+  return out.buffer;
+}
 function bytesToB64(u8) {
   let bin = "";
   const CH = 0x8000;
@@ -1249,13 +1567,15 @@ function sendRawFrame(magic, seq, payload) {
 }
 function sendPcmFrame(seq, u8) {
   if (opusAudio) { encodeOpus(seq, u8); return; }   // Opus 模式: 编码后发 0xA2
-  sendRawFrame(BIN_MAGIC, seq, u8);                 // PCM 回退: 发 0xA1
+  sendRawFrame(BIN_MAGIC, seq, downsamplePcm48To8(u8)); // PCM 回退: 8k/16bit 发 0xA1
 }
 function feedPlay(id, seq, pcmBuf) {
   if (!inVoice) return;
   const gain = peerGain[id] === undefined ? 1 : peerGain[id];
   try {
-    // 直接从 Int16 算电平, 不再每帧额外 new 一个 Float32Array(160)(50 帧/秒/人)
+    // 兼容路径 PCM 为 8kHz(160 采样=320 字节); 统一上采样到 48k/960 采样再播放
+    if (pcmBuf.byteLength === 320) pcmBuf = upsamplePcm8To48(pcmBuf);
+    // 直接从 Int16 算电平, 不再每帧额外 new 一个 Float32Array(960)
     const i16 = new Int16Array(pcmBuf);
     let sum = 0;
     for (let i = 0; i < i16.length; i++) sum += i16[i] * i16[i];
@@ -1307,7 +1627,8 @@ function getLegacyPlay(id) {
 function playLegacy(id, samples) {
   const pb = getLegacyPlay(id), ctx = audioCtx;
   if (ctx.state === "suspended") ctx.resume();
-  const buf = ctx.createBuffer(1, samples.length, SR);
+  // feedPlay 已把 PCM 统一上采样到 48k(Opus 解码输出本身也是 48k), 这里按 48k 播放
+  const buf = ctx.createBuffer(1, samples.length, 48000);
   buf.copyToChannel(samples, 0);
   const src = ctx.createBufferSource();
   src.buffer = buf; src.connect(pb.gain);
@@ -1421,84 +1742,428 @@ function queueVoiceFade() {
   vbFadeRaf = raf(() => { vbFadeRaf = 0; syncVoiceFade(); });
 }
 
+/* ---------- 声音设备选择(1.7.2 网页端): 麦克风/扬声器下拉 + 语音中热切换不断通话 ---------- */
+const MIC_DEV_KEY = "lightweight_chat_mic_device";
+const SPK_DEV_KEY = "lightweight_chat_speaker_device";
+let micDeviceId = "", spkDeviceId = "";
+let micDevices = [], spkDevices = [];
+let switchingMic = false, switchingSpk = false;
+let startingVoice = false;
+let voiceGen = 0;
+try { micDeviceId = localStorage.getItem(MIC_DEV_KEY) || ""; } catch (_) { micDeviceId = ""; }
+try { spkDeviceId = localStorage.getItem(SPK_DEV_KEY) || ""; } catch (_) { spkDeviceId = ""; }
+
+function saveDevPref(key, val) {
+  try { if (val) localStorage.setItem(key, val); else localStorage.removeItem(key); } catch (_) {}
+}
+function audioDevicesSupported() {
+  return !!(navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === "function");
+}
+function sinkSwitchSupported() {
+  try {
+    if (audioCtx && typeof audioCtx.setSinkId === "function") return true;
+    const C = window.AudioContext || window.webkitAudioContext;
+    return !!(C && C.prototype && typeof C.prototype.setSinkId === "function");
+  } catch (_) { return false; }
+}
+function deviceDisplayName(kind, id) {
+  if (!id) return "系统默认";
+  const list = kind === "mic" ? micDevices : spkDevices;
+  const i = list.findIndex(d => d.deviceId === id);
+  if (i >= 0) return list[i].label || ((kind === "mic" ? "麦克风 " : "扬声器 ") + (i + 1));
+  return kind === "mic" ? "所选麦克风" : "所选扬声器";
+}
+function setDeviceHint(text) { const el = $("deviceHint"); if (el) el.textContent = text || ""; }
+function fillDeviceSelect(sel, devices, selectedId, kindLabel) {
+  if (!sel) return;
+  sel.innerHTML = "";
+  const def = document.createElement("option");
+  def.value = ""; def.textContent = "系统默认";
+  sel.appendChild(def);
+  let has = false;
+  devices.forEach((d, i) => {
+    const o = document.createElement("option");
+    o.value = d.deviceId;
+    o.textContent = d.label || (kindLabel + " " + (i + 1));
+    if (d.deviceId === selectedId) has = true;
+    sel.appendChild(o);
+  });
+  sel.value = (selectedId && has) ? selectedId : "";
+}
+async function refreshDeviceList(updateHint) {
+  const micSel = $("micSelect"), spkSel = $("spkSelect");
+  const info = { micLost: false, spkLost: false };
+  if (!micSel || !spkSel) return info;
+  if (!audioDevicesSupported()) {
+    fillDeviceSelect(micSel, [], "", "麦克风");
+    fillDeviceSelect(spkSel, [], "", "扬声器");
+    micSel.disabled = true; spkSel.disabled = true;
+    if (updateHint) setDeviceHint("当前浏览器不支持设备枚举，语音将使用系统默认设备。");
+    return info;
+  }
+  let devs = [];
+  try { devs = await navigator.mediaDevices.enumerateDevices(); }
+  catch (e) {
+    if (updateHint) setDeviceHint("读取声音设备失败: " + ((e && e.message) || e));
+    return info;
+  }
+  const pick = kind => (devs || []).filter(d => d && d.kind === kind && d.deviceId
+                       && d.deviceId !== "default" && d.deviceId !== "communications");
+  micDevices = pick("audioinput");
+  spkDevices = pick("audiooutput");
+  if (micDeviceId && !micDevices.some(d => d.deviceId === micDeviceId)) {
+    micDeviceId = ""; saveDevPref(MIC_DEV_KEY, ""); info.micLost = true;
+  }
+  if (spkDeviceId && !spkDevices.some(d => d.deviceId === spkDeviceId)) {
+    spkDeviceId = ""; saveDevPref(SPK_DEV_KEY, ""); info.spkLost = true;
+  }
+  fillDeviceSelect(micSel, micDevices, micDeviceId, "麦克风");
+  fillDeviceSelect(spkSel, spkDevices, spkDeviceId, "扬声器");
+  const spkOk = sinkSwitchSupported();
+  micSel.disabled = switchingMic;
+  spkSel.disabled = switchingSpk || !spkOk;
+  if (updateHint) {
+    if (!spkOk) setDeviceHint("当前浏览器不支持切换扬声器（需 Chrome / Edge 110+），将使用系统默认输出。");
+    else if ((devs || []).some(d => (d.kind === "audioinput" || d.kind === "audiooutput") && d.deviceId && !d.label))
+      setDeviceHint("授权麦克风后显示完整设备名称；设备选择仅保存在本机。");
+    else setDeviceHint("设备选择仅保存在本机；语音中切换不会断开通话。");
+  }
+  return info;
+}
+function buildMicConstraints(deviceId) {
+  const audio = { echoCancellation: true, noiseSuppression: true,
+                  autoGainControl: true, channelCount: 1, sampleRate: SR };
+  if (deviceId) audio.deviceId = { exact: deviceId };
+  return { audio };
+}
+async function acquireMicStream(deviceId) {
+  try {
+    const st = await requestMic(buildMicConstraints(deviceId || ""));
+    return { stream: st, deviceId: deviceId || "", fallback: false };
+  } catch (e) {
+    if (!deviceId) throw e;
+    // 所选设备打不开: 回退系统默认(与桌面端一致)
+    const st = await requestMic(buildMicConstraints(""));
+    return { stream: st, deviceId: "", fallback: true };
+  }
+}
+function detachCapture() {
+  try { if (captureNode) { captureNode.port.onmessage = null; captureNode.disconnect(); } } catch (_) {}
+  try { if (legacyProc) { legacyProc.onaudioprocess = null; legacyProc.disconnect(); } } catch (_) {}
+  try { if (legacySilent) legacySilent.disconnect(); } catch (_) {}
+  try { if (micSrc) micSrc.disconnect(); } catch (_) {}
+  captureNode = legacyProc = legacySilent = micSrc = null;
+  if (localStream) {
+    try { localStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    localStream = null;
+  }
+}
+function attachCaptureStream(stream) {
+  micSrc = audioCtx.createMediaStreamSource(stream);
+  if (workletOk) {
+    captureNode = new AudioWorkletNode(audioCtx, "chatroom-capture",
+      {numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]});
+    micSrc.connect(captureNode);
+    captureNode.connect(audioCtx.destination);
+    captureNode.port.onmessage = e => {
+      const d = e.data;
+      const lvl = Math.min(100, Math.round(d.level / 32768 * 320));
+      $("micMeter").style.width = lvl + "%";
+      $("micVal").textContent = lvl;
+      if (d.silent) return;
+      sendPcmFrame(d.seq, new Uint8Array(d.pcm));
+    };
+    if (muted) { try { captureNode.port.postMessage({type: "mute", value: true}); } catch (_) {} }
+  } else {
+    legacyProc = audioCtx.createScriptProcessor(FRAME_LEN, 1, 1);
+    legacySilent = audioCtx.createGain();
+    legacySilent.gain.value = 0;
+    micSrc.connect(legacyProc);
+    legacyProc.connect(legacySilent);
+    legacySilent.connect(audioCtx.destination);
+    legacyProc.onaudioprocess = e => {
+      if (!inVoice || !ws || ws.readyState !== 1 || muted) return;
+      const ch = e.inputBuffer.getChannelData(0);
+      const lvl = Math.min(100, Math.round(rms(ch) * 320));
+      $("micMeter").style.width = lvl + "%";
+      $("micVal").textContent = lvl;
+      if (rms(ch) < 0.002) return;
+      sendRawFrame(BIN_MAGIC, ++txSeq & 0xffff, downsampleFloatToPcm8k(ch, audioCtx.sampleRate));
+    };
+  }
+}
+async function setSinkIdCompat(ctx, id) {
+  if (!ctx || typeof ctx.setSinkId !== "function") throw new Error("当前浏览器不支持切换扬声器");
+  if (id) { await ctx.setSinkId(id); return; }
+  try { await ctx.setSinkId(""); }
+  catch (e) { await ctx.setSinkId("default"); }
+}
+async function configureSinkForCtx(ctx) {
+  if (!spkDeviceId) return;
+  if (!ctx || typeof ctx.setSinkId !== "function") {
+    setDeviceHint("当前浏览器不支持切换扬声器，使用系统默认输出。");
+    return;
+  }
+  try { await setSinkIdCompat(ctx, spkDeviceId); }
+  catch (e) {
+    spkDeviceId = ""; saveDevPref(SPK_DEV_KEY, "");
+    const sel = $("spkSelect"); if (sel) sel.value = "";
+    addSys("所选扬声器打不开，已改用系统默认输出。");
+    setDeviceHint("所选扬声器打不开，已改用系统默认输出。");
+  }
+}
+function failVoiceAfterDeviceError(kind, err) {
+  if (!inVoice) return;
+  try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: "voice_leave"})); } catch (_) {}
+  stopVoice();
+  resetVoiceUI();
+  addSys("音频设备不可用，已退出语音通话: " + micErrorText(err));
+  setDeviceHint(kind + "切换失败，已退出语音；请重新选择设备后再加入。");
+  refreshDeviceList(false);
+}
+async function switchMic(deviceId) {
+  if (switchingMic) return;
+  const sel = $("micSelect");
+  const newId = deviceId || "";
+  if (!inVoice || !audioCtx) {
+    micDeviceId = newId; saveDevPref(MIC_DEV_KEY, micDeviceId);
+    if (sel) sel.value = micDeviceId;
+    setDeviceHint("已选择麦克风：" + deviceDisplayName("mic", micDeviceId) + "，加入语音后生效。");
+    return;
+  }
+  switchingMic = true;
+  const gen = voiceGen;
+  const oldId = micDeviceId, oldName = deviceDisplayName("mic", oldId);
+  if (sel) sel.disabled = true;
+  detachCapture();   // 只停采集侧; 播放/Opus/WS 语音会话保持
+  let res = null, acquireErr = null;
+  try { res = await acquireMicStream(newId); } catch (e) { acquireErr = e; }
+  if (gen !== voiceGen || !inVoice || !audioCtx) {
+    if (res && res.stream) { try { res.stream.getTracks().forEach(t => t.stop()); } catch (_) {} }
+    switchingMic = false;
+    refreshDeviceList(false);
+    return;
+  }
+  if (res) {
+    localStream = res.stream;
+    try { attachCaptureStream(res.stream); }
+    catch (e) {
+      detachCapture();
+      // 极端情况: 新流建节点失败 -> 恢复原设备, 保证不断通话
+      let restored = null;
+      if (oldId) { try { restored = await requestMic(buildMicConstraints(oldId)); } catch (_) {} }
+      if (restored && gen === voiceGen && inVoice && audioCtx) {
+        try {
+          localStream = restored;
+          attachCaptureStream(restored);
+          micDeviceId = oldId;
+          if (sel) sel.value = oldId;
+          setDeviceHint("切换麦克风失败，已继续使用「" + oldName + "」。");
+        } catch (_) { detachCapture(); failVoiceAfterDeviceError("麦克风", e); }
+      } else {
+        failVoiceAfterDeviceError("麦克风", e);
+      }
+      switchingMic = false;
+      refreshDeviceList(false);
+      return;
+    }
+    micDeviceId = res.deviceId || "";
+    saveDevPref(MIC_DEV_KEY, micDeviceId);
+    if (sel) sel.value = micDeviceId;
+    const name = deviceDisplayName("mic", micDeviceId);
+    if (res.fallback) {
+      addSys("所选麦克风打不开，已临时改用「" + name + "」。");
+      setDeviceHint("所选麦克风打不开，已临时改用「" + name + "」。");
+    } else {
+      setDeviceHint("已切换麦克风：" + name);
+    }
+    switchingMic = false;
+    refreshDeviceList(false);
+    return;
+  }
+  // 新设备和系统默认都打不开: 先尝试恢复原设备
+  let restored = null;
+  if (oldId) { try { restored = await requestMic(buildMicConstraints(oldId)); } catch (_) {} }
+  if (gen !== voiceGen || !inVoice || !audioCtx) {
+    if (restored) { try { restored.getTracks().forEach(t => t.stop()); } catch (_) {} }
+    switchingMic = false;
+    refreshDeviceList(false);
+    return;
+  }
+  if (restored) {
+    try {
+      localStream = restored;
+      attachCaptureStream(restored);
+      micDeviceId = oldId;
+      if (sel) sel.value = oldId;
+      setDeviceHint("所选麦克风打不开（" + micErrorText(acquireErr) + "），已继续使用「" + oldName + "」。");
+    } catch (_) {
+      detachCapture();
+      failVoiceAfterDeviceError("麦克风", acquireErr);
+    }
+  } else {
+    failVoiceAfterDeviceError("麦克风", acquireErr);
+  }
+  switchingMic = false;
+  refreshDeviceList(false);
+}
+async function switchSpeaker(deviceId) {
+  if (switchingSpk) return;
+  const sel = $("spkSelect");
+  const newId = deviceId || "";
+  if (!inVoice || !audioCtx) {
+    spkDeviceId = newId; saveDevPref(SPK_DEV_KEY, spkDeviceId);
+    if (sel) sel.value = spkDeviceId;
+    setDeviceHint("已选择扬声器：" + deviceDisplayName("spk", spkDeviceId) + "，加入语音后生效。");
+    return;
+  }
+  const oldId = spkDeviceId, oldName = deviceDisplayName("spk", oldId);
+  if (typeof audioCtx.setSinkId !== "function") {
+    if (sel) sel.value = oldId;
+    setDeviceHint("当前浏览器不支持切换扬声器（需 Chrome / Edge 110+），继续使用当前输出。");
+    return;
+  }
+  switchingSpk = true;
+  const gen = voiceGen;
+  if (sel) sel.disabled = true;
+  let usedId = newId, fallback = false, ok = false;
+  try { await setSinkIdCompat(audioCtx, newId); ok = true; }
+  catch (e) {
+    if (newId) {
+      try { await setSinkIdCompat(audioCtx, ""); usedId = ""; fallback = true; ok = true; } catch (_) { ok = false; }
+    }
+  }
+  if (gen !== voiceGen || !inVoice || !audioCtx) {
+    switchingSpk = false;
+    refreshDeviceList(false);
+    return;
+  }
+  if (ok) {
+    spkDeviceId = usedId;
+    saveDevPref(SPK_DEV_KEY, spkDeviceId);
+    if (sel) sel.value = spkDeviceId;
+    const name = deviceDisplayName("spk", spkDeviceId);
+    if (fallback) {
+      addSys("所选扬声器打不开，已临时改用「" + name + "」。");
+      setDeviceHint("所选扬声器打不开，已临时改用「" + name + "」。");
+    } else {
+      setDeviceHint("已切换扬声器：" + name);
+    }
+  } else {
+    if (sel) sel.value = oldId;
+    setDeviceHint("所选扬声器打不开，已继续使用「" + oldName + "」。");
+  }
+  switchingSpk = false;
+  refreshDeviceList(false);
+}
+async function handleDeviceListChange() {
+  if (switchingMic || switchingSpk) return;
+  const hadMic = micDeviceId, hadSpk = spkDeviceId;
+  const info = await refreshDeviceList(!inVoice);
+  if (!inVoice || !info) return;
+  if (hadMic && info.micLost) { await switchMic(""); return; }
+  if (inVoice && hadSpk && info.spkLost) { await switchSpeaker(""); }
+}
+$("deviceBtn").onclick = async () => {
+  const panel = $("devicePanel");
+  if (!panel) return;
+  if (panel.style.display === "none") {
+    panel.style.display = "block";
+    await refreshDeviceList(true);
+  } else {
+    panel.style.display = "none";
+  }
+};
+$("micSelect").onchange = () => switchMic($("micSelect").value);
+$("spkSelect").onchange = () => switchSpeaker($("spkSelect").value);
+if (audioDevicesSupported() && typeof navigator.mediaDevices.addEventListener === "function") {
+  try {
+    navigator.mediaDevices.addEventListener("devicechange", () => {
+      const panel = $("devicePanel");
+      if (inVoice || startingVoice || (panel && panel.style.display !== "none")) handleDeviceListChange();
+    });
+  } catch (_) {}
+}
+
 async function startVoice() {
-  if (inVoice) return;
+  if (inVoice || startingVoice) return;
   if (!ws || ws.readyState !== 1) { addSys("请先进入聊天室"); return; }
   const Ctx = ensureCtx();
   if (!Ctx) { addSys("当前环境不支持 Web Audio, 无法语音"); return; }
+  startingVoice = true;
+  const gen = ++voiceGen;
+  // 移动端(安卓 Chrome / iOS Safari)要求音频上下文在用户点击手势内创建并恢复,
+  // 因此先建 AudioContext, 再异步等待麦克风授权, 避免授权返回后上下文一直 suspended。
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true,
-               autoGainControl: true, channelCount: 1, sampleRate: SR }
-    });
+    try { audioCtx = new Ctx({sampleRate: SR}); }
+    catch (_) { audioCtx = new Ctx(); }
+    if (audioCtx.state === "suspended") { try { await audioCtx.resume(); } catch (_) {} }
+  } catch (e) {
+    audioCtx = null; startingVoice = false;
+    addSys("音频初始化失败: " + ((e && e.message) || e));
+    return;
+  }
+  let micRes = null;
+  try {
+    micRes = await acquireMicStream(micDeviceId);
+    localStream = micRes.stream;
     // Opus 模式: 初始化 WebCodecs 编解码器(失败则自动回退 PCM)
     if (opusAudio && !(await initOpusCodecs())) {
       addSys("Opus 编解码初始化失败, 已回退到兼容PCM模式");
       opusAudio = false;
     }
   } catch (e) {
-    addSys("无法使用麦克风: " + e.message);
+    if (audioCtx) { try { const p = audioCtx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {} }
+    audioCtx = null; if (gen === voiceGen) startingVoice = false;
+    addSys("无法使用麦克风: " + micErrorText(e));
     return;
   }
+  if (gen !== voiceGen || !ws || ws.readyState !== 1 || $("chat").style.display !== "flex") {
+    if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+    try { const p = audioCtx && audioCtx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    audioCtx = null; workletOk = false; closeOpusCodecs(); if (gen === voiceGen) startingVoice = false;
+    return;
+  }
+  // 所选麦克风打不开时 acquireMicStream 已回退系统默认: 同步下拉/本机配置
+  if (micRes.fallback) {
+    micDeviceId = "";
+    saveDevPref(MIC_DEV_KEY, "");
+    const sel = $("micSelect"); if (sel) sel.value = "";
+    addSys("所选麦克风打不开，已临时改用「系统默认」。");
+  }
   try {
-    // 整个页面唯一的 AudioContext, 8kHz: Worklet 内 sampleRate 与 PCM 对齐,
-    // 不需要手写重采样, 且只有一个音频渲染线程
-    audioCtx = new Ctx({sampleRate: SR});
-    if (audioCtx.state === "suspended") await audioCtx.resume();
-    workletOk = !!(audioCtx.audioWorklet && window.AudioWorkletNode);
+    if (audioCtx.state === "suspended") { try { await audioCtx.resume(); } catch (_) {} }
+    await configureSinkForCtx(audioCtx);
+    workletOk = !!(audioCtx.sampleRate === SR && audioCtx.audioWorklet && window.AudioWorkletNode);
     if (workletOk) {
       try { await ensureWorklet(audioCtx); }
       catch (err) { workletOk = false; addSys("AudioWorklet 不可用, 已回退兼容模式"); }
+    } else if (audioCtx.sampleRate !== SR) {
+      addSys("当前设备音频采样率为 " + Math.round(audioCtx.sampleRate) + "Hz, 已启用兼容模式");
     }
-    micSrc = audioCtx.createMediaStreamSource(localStream);
     if (workletOk) {
-      captureNode = new AudioWorkletNode(audioCtx, "chatroom-capture",
-        {numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]});
       playbackNode = new AudioWorkletNode(audioCtx, "chatroom-playback",
         {numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]});
-      micSrc.connect(captureNode);
-      captureNode.connect(audioCtx.destination);   // 输出静音, 仅用于驱动 process
       playbackNode.connect(audioCtx.destination);
-      captureNode.port.onmessage = e => {
-        const d = e.data;
-        const lvl = Math.min(100, Math.round(d.level / 32768 * 320));
-        $("micMeter").style.width = lvl + "%";
-        $("micVal").textContent = lvl;
-        if (d.silent) return;                     // VAD 静音帧不发送
-        sendPcmFrame(d.seq, new Uint8Array(d.pcm));
-      };
-    } else {
-      // 旧浏览器回退: 仍是单 Context, 只是采集改回 ScriptProcessor(主线程)
-      legacyProc = audioCtx.createScriptProcessor(FRAME_LEN, 1, 1);
-      legacySilent = audioCtx.createGain();
-      legacySilent.gain.value = 0;
-      micSrc.connect(legacyProc);
-      legacyProc.connect(legacySilent);
-      legacySilent.connect(audioCtx.destination);
-      legacyProc.onaudioprocess = e => {
-        if (!inVoice || !ws || ws.readyState !== 1 || muted) return;
-        const ch = e.inputBuffer.getChannelData(0);
-        const lvl = Math.min(100, Math.round(rms(ch) * 320));
-        $("micMeter").style.width = lvl + "%";
-        $("micVal").textContent = lvl;
-        if (rms(ch) < 0.002) return;
-        const bytes = new Uint8Array(ch.length * 2);
-        const v = new DataView(bytes.buffer);
-        for (let i = 0; i < ch.length; i++) {
-          let s = ch[i]; s = s < -1 ? -1 : (s > 1 ? 1 : s);
-          v.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
-        }
-        sendPcmFrame(++txSeq & 0xffff, bytes);
-      };
     }
+    attachCaptureStream(localStream);
   } catch (e) {
-    if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
-    try { if (audioCtx) audioCtx.close(); } catch (_) {}
-    audioCtx = micSrc = captureNode = playbackNode = legacyProc = legacySilent = null;
-    workletOk = false;
-    addSys("音频采集初始化失败: " + e.message);
+    detachCapture();
+    try { const p = audioCtx && audioCtx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    audioCtx = playbackNode = null;
+    workletOk = false; if (gen === voiceGen) startingVoice = false;
+    addSys("音频采集初始化失败: " + ((e && e.message) || e));
     return;
   }
+  // 授权/初始化期间用户可能已退出房间或点了挂断
+  if (gen !== voiceGen || !ws || ws.readyState !== 1 || $("chat").style.display !== "flex") {
+    detachCapture();
+    try { const p = audioCtx && audioCtx.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    audioCtx = playbackNode = null;
+    workletOk = false; closeOpusCodecs(); if (gen === voiceGen) startingVoice = false;
+    return;
+  }
+  startingVoice = false;
   inVoice = true;
   $("voiceDiag").style.display = "flex";
   ws.send(JSON.stringify({type: "voice_join"}));
@@ -1510,18 +2175,22 @@ async function startVoice() {
   updateVoiceState();
   if (voiceStateTimer) clearInterval(voiceStateTimer);
   voiceStateTimer = setInterval(updateVoiceState, 800);
+  refreshDeviceList(false);   // 授权后设备名称可见, 刷新下拉标签(不覆盖当前提示)
 }
 $("voiceJoin").onclick = startVoice;
 
 function stopVoice() {
   inVoice = false;
+  voiceGen++;
+  startingVoice = false;
+  switchingMic = switchingSpk = false;
   if (voiceStateTimer) { clearInterval(voiceStateTimer); voiceStateTimer = null; }
   try { if (captureNode) { captureNode.port.onmessage = null; captureNode.disconnect(); } } catch (_) {}
   try { if (legacyProc) { legacyProc.onaudioprocess = null; legacyProc.disconnect(); } } catch (_) {}
   try { if (legacySilent) legacySilent.disconnect(); } catch (_) {}
   try { if (micSrc) micSrc.disconnect(); } catch (_) {}
   try { if (playbackNode) playbackNode.disconnect(); } catch (_) {}
-  try { if (audioCtx) audioCtx.close(); } catch (_) {}
+  try { if (audioCtx) { const p = audioCtx.close(); if (p && p.catch) p.catch(() => {}); } } catch (_) {}
   audioCtx = micSrc = captureNode = playbackNode = legacyProc = legacySilent = null;
   workletOk = false;
   Object.keys(legacyPlay).forEach(id => delete legacyPlay[id]);
@@ -1538,6 +2207,9 @@ function resetVoiceUI() {
   $("voiceLeave").style.display = "none";
   $("voiceDiag").style.display = "none";
   $("volumePanel").style.display = "none";
+  const micSel = $("micSelect"), spkSel = $("spkSelect");
+  if (micSel) micSel.disabled = false;
+  if (spkSel) spkSel.disabled = !sinkSwitchSupported();
   $("micMeter").style.width = "0%"; $("peerMeter").style.width = "0%";
   $("micVal").textContent = "0"; $("peerVal").textContent = "0";
   updateVoiceState();
@@ -1557,8 +2229,8 @@ function exitRoom() {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (inVoice) {
     try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: "voice_leave"})); } catch (_) {}
-    stopVoice();
   }
+  stopVoice();   // 正在加入/已加入语音都彻底清理, 并取消未完成的异步设备切换
   resetVoiceUI();
   if (ws) {
     ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
@@ -1568,6 +2240,15 @@ function exitRoom() {
   log.length = 0;
   historyCache = null;
   myId = 0; binAudio = false; txSeq = 0;
+  isRoomOwner = false;
+  $("roomPwdBtn").style.display = "none";
+  $("roomMembersBtn").style.display = "none";
+  $("memberPanel").style.display = "none";
+  const devPanel = $("devicePanel"); if (devPanel) devPanel.style.display = "none";
+  roomMembers = [];
+  joinMode = "join"; lastCreatePwd = "";
+  closePwdModal();
+  closeCreateModal();
   $("voiceList").textContent = "语音通话未开启";
   const box = $("messages");
   if (box) box.innerHTML = "";
@@ -1591,8 +2272,9 @@ $("voiceTest").onclick = async () => {
   try {
     const Ctx = ensureCtx();
     let stream = localStream;
-    if (!stream) stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    if (!stream) stream = await requestMic({audio: true});
     const ctx = new Ctx();
+    try { if (spkDeviceId && typeof ctx.setSinkId === "function") await setSinkIdCompat(ctx, spkDeviceId); } catch (_) {}
     const src = ctx.createMediaStreamSource(stream);
     src.connect(ctx.destination);
     addSys("🔈 测试音已开启 3 秒 —— 戴耳机应能听到自己的声音");
@@ -1602,7 +2284,7 @@ $("voiceTest").onclick = async () => {
       addSys("测试音结束。听到了=扬声器正常; 没听到=检查系统输出设备");
     }, 3000);
   } catch (e) {
-    addSys("扬声器测试失败: " + e.message);
+    addSys("扬声器测试失败: " + micErrorText(e));
   }
 };
 
@@ -1635,13 +2317,41 @@ $("themeBtn").onclick = () => {
 };
 
 /* ---------- 口令显示切换 (只改 input type, 不动值) ---------- */
-$("pwdToggle").onclick = ev => {
-  ev.preventDefault();
-  const inp = $("password"), show = inp.type === "password";
-  inp.type = show ? "text" : "password";
-  $("pwdToggle").textContent = show ? "隐藏" : "显示";
-  $("pwdToggle").setAttribute("aria-label", show ? "隐藏密码" : "显示密码");
-  inp.focus();
+[["roomPwdToggle", "roomPwd", "房间密码"]].forEach(([btnId, inpId, label]) => {
+  $(btnId).onclick = ev => {
+    ev.preventDefault();
+    const inp = $(inpId), show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    $(btnId).textContent = show ? "隐藏" : "显示";
+    $(btnId).setAttribute("aria-label", (show ? "隐藏" : "显示") + label);
+    inp.focus();
+  };
+});
+
+/* ---------- 房主修改房间密码 ---------- */
+function openPwdModal() {
+  $("modalInput").value = "";
+  $("modalErr").textContent = "";
+  $("modalMask").classList.add("show");
+  setTimeout(() => { try { $("modalInput").focus(); } catch (_) {} }, 30);
+}
+function closePwdModal() { $("modalMask").classList.remove("show"); }
+$("roomPwdBtn").onclick = openPwdModal;
+$("modalCancel").onclick = closePwdModal;
+$("modalMask").addEventListener("click", e => { if (e.target === $("modalMask")) closePwdModal(); });
+$("modalInput").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) $("modalOk").click();
+  if (e.key === "Escape") closePwdModal();
+});
+$("modalOk").onclick = () => {
+  const v = $("modalInput").value;
+  if (v.length < 4 || v.length > 32) { $("modalErr").textContent = "房间密码需为 4~32 位"; return; }
+  if (!ws || ws.readyState !== 1) { $("modalErr").textContent = "连接已断开, 请稍后重试"; return; }
+  $("modalErr").textContent = "";
+  ws.send(JSON.stringify({type: "set_room_password", password: v, owner_token: myOwnerToken}));
+  const ok = $("modalOk");
+  ok.disabled = true;
+  setTimeout(() => { ok.disabled = false; }, 1200);
 };
 
 /* ---------- 真透镜折射档 (Chromium): canvas 位移贴图 + 三通道色散 ----------
@@ -1858,72 +2568,100 @@ document.addEventListener("pointermove", e => {
 /* iOS Safari 需要存在 touch 监听,:active 按压态才会生效 */
 document.addEventListener("touchstart", function () {}, {passive: true});
 
-/* 在线更新: 网页版本身由服务端下发, 打开即最新; 这里显示服务端发布的
-   桌面客户端版本, 并给出下载入口(同一端口 /update/*, 走 HTTPS)。
-   下载改为带进度、大小与 SHA-256 双重校验: 校验不通过不落盘, 避免把
-   被网关截断的坏 exe 保存下来后无法运行。 */
+/* 桌面端下载: 网页版本身由服务端下发, 打开即最新; 这里显示服务端发布的
+   Windows 安装向导与免安装客户端, 均走同一端口 /update/* (HTTPS)。
+   下载带进度、大小与 SHA-256 双重校验: 校验不通过不落盘, 避免把被网关
+   截断的坏 exe 保存下来后无法运行。 */
 (function () {
+  function fmtSize(bytes) {
+    return bytes < 1048576 ? Math.max(1, Math.round(bytes / 1024)) + "KB"
+                           : (bytes / 1048576).toFixed(1) + "MB";
+  }
+  async function downloadVerified(ev, a, url, meta) {
+    ev.preventDefault();
+    if (a.dataset.busy) return;
+    a.dataset.busy = "1";
+    const orig = a.dataset.label || a.textContent;
+    try {
+      const resp = await fetch(url, {cache: "no-store"});
+      if (!resp.ok) throw new Error("服务器返回 HTTP " + resp.status);
+      const total = Number(resp.headers.get("Content-Length")) || meta.size || 0;
+      if (!resp.body || !resp.body.getReader) {   // 极老浏览器不支持流式读取
+        const tmp = document.createElement("a");
+        tmp.href = url; tmp.download = meta.file;
+        document.body.appendChild(tmp); tmp.click(); tmp.remove();
+        a.textContent = orig; return;
+      }
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let got = 0, last = 0;
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        got += value.length;
+        if (Date.now() - last > 200) {
+          last = Date.now();
+          a.textContent = total
+            ? `下载中 ${Math.min(100, Math.floor(got * 100 / total))}%`
+            : `下载中 ${fmtSize(got)}`;
+        }
+      }
+      if (meta.size && got !== meta.size)
+        throw new Error(`大小不符(收到 ${got} 字节, 应为 ${meta.size})`);
+      const buf = await new Blob(chunks).arrayBuffer();
+      if (meta.sha256) {
+        if (!(window.crypto && crypto.subtle))
+          throw new Error("当前页面非 HTTPS, 无法校验文件完整性");
+        const digest = await crypto.subtle.digest("SHA-256", buf);
+        const hex = Array.from(new Uint8Array(digest))
+          .map(b => b.toString(16).padStart(2, "0")).join("");
+        if (hex !== String(meta.sha256).toLowerCase())
+          throw new Error("SHA-256 校验失败, 文件已损坏");
+      }
+      const blobUrl = URL.createObjectURL(new Blob([buf], {type: "application/octet-stream"}));
+      const d = document.createElement("a");
+      d.href = blobUrl; d.download = meta.file;
+      document.body.appendChild(d); d.click(); d.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      a.textContent = orig;
+    } catch (err) {
+      a.textContent = orig;
+      alert("下载失败: " + err.message + "\n未通过校验的文件不会被保存, 请重试。");
+    } finally {
+      delete a.dataset.busy;
+    }
+  }
+  function makeDownloadLink(text, url, meta) {
+    const a = document.createElement("a");
+    a.textContent = text;
+    a.href = url;
+    a.dataset.label = text;
+    a.addEventListener("click", ev => downloadVerified(ev, a, url, meta));
+    return a;
+  }
   fetch("/update/version.json", {cache: "no-store"})
     .then(r => r.ok ? r.json() : null)
     .then(m => {
-      if (!m || !m.version || !m.file) return;
+      if (!m || !m.version) return;
       const tip = $("updateTip");
-      tip.textContent = "桌面客户端 v" + m.version + " · ";
-      const a = document.createElement("a");
-      a.textContent = m.size ? `下载(${(m.size / 1048576).toFixed(1)}MB)` : "下载";
-      a.href = "/update/" + encodeURIComponent(m.file);
-      a.download = m.file;
-      a.addEventListener("click", async ev => {
-        ev.preventDefault();
-        if (a.dataset.busy) return;
-        a.dataset.busy = "1";
-        const label = a.textContent;
-        try {
-          const resp = await fetch(a.href, {cache: "no-store"});
-          if (!resp.ok) throw new Error("服务器返回 HTTP " + resp.status);
-          const total = Number(resp.headers.get("Content-Length")) || m.size || 0;
-          const reader = resp.body.getReader();
-          const chunks = [];
-          let got = 0, last = 0;
-          while (true) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            chunks.push(value);
-            got += value.length;
-            if (Date.now() - last > 200) {
-              last = Date.now();
-              a.textContent = total
-                ? `下载中 ${Math.floor(got * 100 / total)}%`
-                : `下载中 ${(got / 1048576).toFixed(1)}MB`;
-            }
-          }
-          if (m.size && got !== m.size)
-            throw new Error(`大小不符(收到 ${got} 字节, 应为 ${m.size})`);
-          const buf = await new Blob(chunks).arrayBuffer();
-          if (m.sha256) {
-            if (!(window.crypto && crypto.subtle))
-              throw new Error("当前页面非 HTTPS, 无法校验文件完整性");
-            const digest = await crypto.subtle.digest("SHA-256", buf);
-            const hex = Array.from(new Uint8Array(digest))
-              .map(b => b.toString(16).padStart(2, "0")).join("");
-            if (hex !== String(m.sha256).toLowerCase())
-              throw new Error("SHA-256 校验失败, 文件已损坏");
-          }
-          const url = URL.createObjectURL(new Blob([buf], {type: "application/octet-stream"}));
-          const d = document.createElement("a");
-          d.href = url; d.download = m.file;
-          document.body.appendChild(d); d.click(); d.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-          a.textContent = label;
-        } catch (err) {
-          a.textContent = label;
-          alert("下载失败: " + err.message + "\n未通过校验的文件不会被保存, 请重试。");
-        } finally {
-          delete a.dataset.busy;
-        }
-      });
-      tip.appendChild(a);
-      tip.style.display = "inline";
+      const rawMeta = {file: m.file, size: m.size, sha256: m.sha256};
+      const rawUrl = "/update/" + encodeURIComponent(m.file || "");
+      const hasInstaller = !!(m.installer && m.installer_size);
+      if (hasInstaller) {
+        const isMeta = {file: m.installer, size: m.installer_size, sha256: m.installer_sha256};
+        const isUrl = "/update/" + encodeURIComponent(m.installer);
+        const a = makeDownloadLink("安装", isUrl, isMeta);   // 点击「安装」直接下载安装向导
+        a.title = "下载 Windows 安装向导（" + fmtSize(m.installer_size) + "，已内置客户端，离线安装）";
+        tip.textContent = "";
+        tip.appendChild(a);
+        tip.style.display = "inline";
+      } else if (m.file) {
+        tip.textContent = "桌面客户端 v" + m.version + " · ";
+        const label = m.size ? `下载(${fmtSize(m.size)})` : "下载";
+        tip.appendChild(makeDownloadLink(label, rawUrl, rawMeta));
+        tip.style.display = "inline";
+      }
     })
     .catch(() => {});
 })();
