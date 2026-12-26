@@ -332,8 +332,9 @@
   button, .eye {
     font: inherit; border: 0; cursor: pointer; touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+    user-select: none; -webkit-user-select: none;
     transition: background-color .18s var(--ease-ios), box-shadow .18s var(--ease-ios),
-                transform var(--dur-1) cubic-bezier(.2,.8,.2,1);
+                transform var(--dur-1) cubic-bezier(.2,.8,.2,1), opacity var(--dur-1) ease-out;
   }
   button:active, .eye:active { transform: scale(.96); }
   #themeBtn:active { transform: scale(.94); }
@@ -354,12 +355,12 @@
   #voiceLeave { background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl); color: var(--red); }
 
   @media (hover: hover) and (pointer: fine) {
-    #createBtn:hover, #send:hover, #voiceJoin:hover { background-color: var(--blue-press); }
-    #joinBtn:hover, #export:hover, .eye:hover, #voiceMute:hover, #roomMembersBtn:hover, #deviceBtn:hover { background: var(--fill-ctrl-hi); }
-    #exitRoom:hover { background: var(--fill-ctrl-hi); }
-    #voiceTest:hover { background: linear-gradient(var(--amber-hi), var(--amber-hi)), var(--fill-ctrl-hi); }
-    #voiceLeave:hover { background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl-hi); }
-    #themeBtn:hover { background: var(--glass-hi); }
+    #createBtn:hover:not(:disabled), #send:hover:not(:disabled), #voiceJoin:hover:not(:disabled) { background-color: var(--blue-press); }
+    #joinBtn:hover:not(:disabled), #export:hover:not(:disabled), .eye:hover:not(:disabled), #voiceMute:hover:not(:disabled), #roomMembersBtn:hover:not(:disabled), #deviceBtn:hover:not(:disabled) { background: var(--fill-ctrl-hi); }
+    #exitRoom:hover:not(:disabled) { background: var(--fill-ctrl-hi); }
+    #voiceTest:hover:not(:disabled) { background: linear-gradient(var(--amber-hi), var(--amber-hi)), var(--fill-ctrl-hi); }
+    #voiceLeave:hover:not(:disabled) { background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl-hi); }
+    #themeBtn:hover:not(:disabled) { background: var(--glass-hi); }
     #updateTip a:hover { text-decoration: underline; }
   }
 
@@ -439,22 +440,40 @@
   /* 语音条: 玻璃胶囊 (自身不滚动, 内壳 .vb-scroll 承担横滑)
      #exitRoom 是 .vb-scroll 的兄弟(常驻胶囊右端, 不随内容横滑), 手机上也在首屏可见;
      右 6px 内边距给 #exitRoom 的 ±5px 命中区留位, 左 10px 间距给它左侧留位 */
-  #voicebar { display: flex; align-items: center; padding: 0 6px 0 0; border-radius: 999px; box-shadow: var(--sh-2); --tint: var(--glass-tint-2); }
+  #voicebar { display: flex; align-items: center; padding: 0 6px 0 4px; border-radius: 999px; box-shadow: var(--sh-2); --tint: var(--glass-tint-2); }
   .vb-scroll {
-    display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0;
-    padding: 6px 10px;
+    display: flex; align-items: center; gap: 12px; flex: 1 1 auto; min-width: 0;
+    padding: 8px 12px;
     overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap;
     scrollbar-width: none; -ms-overflow-style: none;
     overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scroll-behavior: smooth;
+    scroll-padding: 0 12px;
   }
   .vb-scroll::-webkit-scrollbar { display: none; }
-  #voicebar button { position: relative; flex: none; height: 36px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  /* 原渐隐只在真的可滚动时出现 (JS 切 .can-scroll), 不滚动时不再无谓淡掉文字尾巴;
+     左端柔化只在横向滚动后由滚动时间轴渐入 (scrollLeft=0 时 --vb-fade-l=0 绝不淡到首键),
+     不支持 scroll() 时间轴或 prefers-reduced-motion 时回落干净原生裁切 */
+  @property --vb-fade-l { syntax: '<length>'; inherits: false; initial-value: 0px; }
+  @keyframes vbLeftEdgeFade { from { --vb-fade-l: 0px; } to { --vb-fade-l: 14px; } }
+  @supports (animation-timeline: scroll(self inline)) {
+    @media (prefers-reduced-motion: no-preference) {
+      .vb-scroll {
+        mask-image: linear-gradient(to right, transparent 0, #000 var(--vb-fade-l), #000 100%);
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--vb-fade-l), #000 100%);
+        animation: vbLeftEdgeFade linear both;
+        animation-timeline: scroll(self inline);
+        animation-range: 0px 14px;
+      }
+    }
+  }
+  #voicebar button { position: relative; flex: none; height: 40px; padding: 0 16px; border-radius: 999px; font-size: 13px; font-weight: 600; }
   #voicebar button::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
   #voiceMute { display: none; }
   #voiceLeave { display: none; }
-  #exitRoom { flex: none; margin-left: 10px; }
+  #exitRoom { flex: none; margin-left: 12px; }
   #voiceList {
-    flex: none; display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+    flex: none; display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+    margin-left: 2px; padding-left: 12px; border-left: 1px solid var(--sep);
     color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: visible;
   }
   .vmember {
@@ -619,11 +638,8 @@
     .login-card { padding: 22px 16px 18px; border-radius: 28px; }
     .login-head h2 { font-size: 24px; }
     #login { padding: 16px 12px 24px; }
-    /* 渐隐只在真的可滚动时出现 (JS 切 .can-scroll), 不滚动时不再无谓淡掉文字尾巴 */
-    .vb-scroll.can-scroll {
-      -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-      mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-    }
+    .vb-scroll { padding: 8px 10px; }
+    #voicebar button { padding: 0 12px; }
   }
   @media (max-width: 430px) {
     #export { width: 36px; padding: 0; }
@@ -692,6 +708,84 @@
   /* ---------- 极老内核: 不支持 backdrop-filter 时给不透明底 ---------- */
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     .capsule, .capsule-key, .glass::after, .card-float { background: var(--glass-solid-fallback); }
+  }
+
+  /* ---------- 交互精修 (refine: 纯样式层, 不改结构/文案/逻辑/断点) ---------- */
+  /* 1. 补齐遗漏控件的 hover 反馈, 复用既有色板与玻璃控件族 */
+  @media (hover: hover) and (pointer: fine) {
+    #modalOk:hover:not(:disabled), #createOk:hover:not(:disabled) { background-color: var(--blue-press); }
+    #modalCancel:hover:not(:disabled), #createCancel:hover:not(:disabled) { background: var(--fill-ctrl-hi); }
+    #memberPanel .mp-kick:hover:not(:disabled) {
+      background: linear-gradient(var(--red-tint), var(--red-tint)), var(--fill-ctrl-hi);
+      box-shadow: 0 0 0 2px var(--red-tint);
+    }
+    #devicePanel select:hover:not(:disabled) { background: var(--fill-ctrl-hi); }
+    #updateTip a[data-busy]:hover { text-decoration: none; }
+  }
+
+  /* 2. 触控热区扩展 (视觉尺寸与行高不变, 与 .eye/#send 的伪元素方案一致) */
+  #memberPanel .mp-kick { position: relative; }
+  #memberPanel .mp-kick::after { content: ''; position: absolute; inset: -6px 0; border-radius: inherit; }
+  #updateTip a { position: relative; transition: opacity var(--dur-1) ease-out; }
+  #updateTip a::after { content: ''; position: absolute; inset: -8px -4px; border-radius: 999px; }
+
+  /* 3. 下载忙碌态 (读取既有 data-busy 属性, 点击拦截仍由原 JS 负责) */
+  #updateTip a[data-busy] { cursor: progress; opacity: .72; }
+
+  /* 4. 成员音量滑块: 圆角焦点框 + 拇指过渡与悬停/拖拽/键盘光晕 */
+  #volumePanel input[type=range] { border-radius: 999px; }
+  #volumePanel input[type=range]::-webkit-slider-thumb {
+    transition: transform var(--dur-1) ease-out, box-shadow var(--dur-1) ease-out;
+  }
+  #volumePanel input[type=range]::-moz-range-thumb {
+    transition: transform var(--dur-1) ease-out, box-shadow var(--dur-1) ease-out;
+  }
+  #volumePanel input[type=range]:hover::-webkit-slider-thumb,
+  #volumePanel input[type=range]:focus-visible::-webkit-slider-thumb {
+    box-shadow: 0 0 0 4px var(--focus-ring);
+  }
+  #volumePanel input[type=range]:hover::-moz-range-thumb,
+  #volumePanel input[type=range]:focus-visible::-moz-range-thumb {
+    box-shadow: 0 0 0 4px var(--focus-ring);
+  }
+  #volumePanel input[type=range]:active::-webkit-slider-thumb { box-shadow: 0 0 0 6px var(--focus-ring); }
+  #volumePanel input[type=range]:active::-moz-range-thumb { box-shadow: 0 0 0 6px var(--focus-ring); }
+
+  /* 5. 焦点反馈: 光晕平滑过渡; 输入栏内按钮聚焦时不再叠出双蓝圈, 点击按钮不误亮输入框 */
+  #bar, .login-group { transition: box-shadow var(--dur-1) ease-out; }
+  #send:focus-visible, #export:focus-visible { outline-offset: 2px; }
+  @supports selector(:has(*)) {
+    #bar:focus-within:not(:has(#text:focus)) {
+      outline-color: transparent;
+      box-shadow: var(--sh-2);
+    }
+  }
+
+  /* 6. 滚动边界: 消息/登录/浮层滚到顶底后不再链式传递, 避免触发移动端下拉刷新 */
+  #messages, #login, .card-float { overscroll-behavior-y: contain; }
+  #messages::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--blue) 45%, transparent);
+    background-clip: content-box;
+  }
+
+  /* 7. 弹窗入场微交互: 仅 transform 与背景色, 140-160ms ease-out */
+  #modalMask.show, #createMask.show { animation: maskFade 140ms ease-out; }
+  #modalMask.show .modal-card, #createMask.show .modal-card { animation: modalCardIn 160ms ease-out; }
+  @keyframes maskFade { from { background-color: rgba(0,0,0,0); } }
+  @keyframes modalCardIn { from { transform: translateY(6px) scale(.985); } }
+
+  /* 8. 桌面语音条鼠标横滑反馈: 可滚动时显示抓取光标, 拖拽中切换为抓紧态并禁止选中文字 (仅桌面精细指针) */
+  @media (hover: hover) and (pointer: fine) {
+    .vb-scroll.can-scroll { cursor: grab; user-select: none; -webkit-user-select: none; }
+    .vb-scroll.is-dragging, .vb-scroll.is-dragging * { cursor: grabbing; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    #modalMask.show, #createMask.show,
+    #modalMask.show .modal-card, #createMask.show .modal-card { animation: none; }
+    #bar, .login-group, #updateTip a,
+    #volumePanel input[type=range]::-webkit-slider-thumb,
+    #volumePanel input[type=range]::-moz-range-thumb { transition: none; }
   }
 </style>
 </head>
@@ -2537,6 +2631,71 @@ if ("ResizeObserver" in window) {
   } catch (_) {}
 }
 window.addEventListener("resize", queueVoiceFade, {passive: true});
+/* 桌面语音条鼠标横滑: 纵向滚轮转横向 + 左键按住拖拽 (只改滚动位置, 不动任何业务状态/功能; 触屏原生滑动不拦截) */
+(function () {
+  const sc = document.querySelector("#voicebar .vb-scroll");
+  if (!sc) return;
+  const maxLeft = () => Math.max(0, sc.scrollWidth - sc.clientWidth);
+  const instantTo = left => {
+    const x = Math.max(0, Math.min(maxLeft(), left));
+    try { sc.scrollTo({left: x, behavior: "instant"}); }
+    catch (_) { sc.scrollLeft = x; }
+  };
+  // 滚轮: 纵向分量为主时转横向; Ctrl+滚轮缩放、触控板横向双指滑不劫持; 到两端边界让位给消息区滚动
+  sc.addEventListener("wheel", ev => {
+    if (ev.ctrlKey || sc.clientWidth === 0) return;
+    if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+    const max = maxLeft();
+    if (max <= 1) return;
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? sc.clientWidth : 1;
+    const dy = ev.deltaY * unit;
+    const cur = sc.scrollLeft;
+    if ((cur <= 0.5 && dy < 0) || (cur >= max - 0.5 && dy > 0)) return;
+    ev.preventDefault();
+    instantTo(cur + dy);
+  }, {passive: false});
+
+  // 拖拽: 仅鼠标左键, 移动超 6px 才进入拖拽并吞掉随后那次 click, 防止按住「挂断/加入语音」拖动时误点按钮
+  let down = false, dragging = false, startX = 0, startLeft = 0, activeId = null, swallowClick = false;
+  sc.addEventListener("pointerdown", ev => {
+    if (ev.pointerType !== "mouse" || ev.button !== 0) return;
+    if (maxLeft() <= 1) return;
+    down = true; dragging = false; startX = ev.clientX; startLeft = sc.scrollLeft; activeId = ev.pointerId;
+  });
+  sc.addEventListener("pointermove", ev => {
+    if (!down || ev.pointerId !== activeId) return;
+    const dx = ev.clientX - startX;
+    if (!dragging) {
+      if (Math.abs(dx) < 6) return;
+      dragging = true;
+      sc.classList.add("is-dragging");
+      try { sc.setPointerCapture(ev.pointerId); } catch (_) {}
+    }
+    if (ev.cancelable) ev.preventDefault();
+    instantTo(startLeft - dx);
+  });
+  const endDrag = ev => {
+    if (!down || (ev && ev.pointerId !== undefined && ev.pointerId !== activeId)) return;
+    if (dragging) {
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 0);
+    }
+    down = false; dragging = false; activeId = null;
+    sc.classList.remove("is-dragging");
+  };
+  sc.addEventListener("pointerup", endDrag);
+  sc.addEventListener("pointercancel", endDrag);
+  sc.addEventListener("lostpointercapture", endDrag);
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  window.addEventListener("blur", () => endDrag());
+  sc.addEventListener("click", ev => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
+})();
 (function () {
   if (!window.matchMedia) return;
   const mq = matchMedia("(prefers-reduced-transparency: reduce)");
