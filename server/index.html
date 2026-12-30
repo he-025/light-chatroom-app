@@ -327,6 +327,35 @@
   :root[data-theme="dark"] #themeBtn::before { content: "☀"; }
   /* 命中区 46×46 (视觉仍 36): 命中区必须严格大于 44, 否则 44px 探针会正好落在边界上 */
   #themeBtn::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
+  .hbtns { grid-column: 2; grid-row: 1; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+  #settingsBtn {
+    position: relative; flex: none; width: 36px; height: 36px; border: 0; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--text-1); font-size: 17px; line-height: 1; font-family: inherit;
+  }
+  #settingsBtn::after { content: ''; position: absolute; inset: -5px; border-radius: inherit; }
+  /* 设置弹层: 通话质量(每项带说明与代价; 默认关闭/保持当前值) */
+  #settingsMask { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center; padding: 14px; background: rgba(0,0,0,.42); }
+  #settingsMask.show { display: flex; animation: maskFade 140ms ease-out; }
+  #settingsMask .modal-card { width: 100%; max-width: 460px; max-height: 90vh; overflow-y: auto; padding: 16px 15px 12px; }
+  .set-sec { font-size: 12px; font-weight: 700; color: var(--text-2); margin: 4px 0 4px; letter-spacing: .02em; }
+  .set-row { display: flex; flex-direction: column; gap: 5px; padding: 8px 0; border-top: 1px solid var(--sep); }
+  .set-sec + .set-row { border-top: 0; }
+  .set-toggle { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text-1); cursor: pointer; margin: 0; }
+  .set-toggle input[type=checkbox] { width: 16px; height: 16px; padding: 0; margin: 2px 0 0; flex: none; accent-color: var(--blue-fill); }
+  .set-toggle b { font-weight: 600; }
+  .set-toggle em { display: block; font-style: normal; font-size: 11.5px; line-height: 1.45; color: var(--text-2); margin-top: 2px; font-weight: 400; }
+  .set-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-1); }
+  .set-inline label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--text-1); cursor: pointer; white-space: nowrap; }
+  .set-inline b { white-space: nowrap; }
+  #settingsMask .modal-card input[type=number] { width: 64px; height: 34px; padding: 0 4px; margin: 0; font-size: 13px; text-align: center; border-radius: 10px; background: var(--fill-1); color: var(--text-1); flex: none; }
+  #settingsMask .modal-card input[type=range] { flex: 1 1 140px; min-width: 110px; width: auto; height: 28px; padding: 0; margin: 0; background: transparent; accent-color: var(--blue-fill); cursor: pointer; }
+  #settingsMask .modal-card input:disabled { opacity: .45; cursor: not-allowed; }
+  .set-val { width: 64px; }
+  .set-unit { font-size: 11.5px; color: var(--text-2); flex: none; }
+  .set-desc { font-size: 11.5px; line-height: 1.45; color: var(--text-2); }
+  #brNote { font-size: 11.5px; color: var(--text-2); }
+  #settingsClose { background: var(--blue-fill); color: var(--text-on-accent); font-weight: 600; }
 
   /* ---------- 按钮 / 交互状态 (全站唯一一套) ---------- */
   button, .eye {
@@ -802,7 +831,10 @@
     <div class="hmeta">
       <span id="updateTip" style="display:none"></span>
       <span id="status" class="capsule" aria-live="polite">未连接</span>
-      <button id="themeBtn" class="capsule-key" type="button" aria-label="切换明暗主题" title="切换明暗主题"></button>
+      <span class="hbtns">
+        <button id="settingsBtn" class="capsule-key" type="button" aria-label="设置" title="设置">⚙</button>
+        <button id="themeBtn" class="capsule-key" type="button" aria-label="切换明暗主题" title="切换明暗主题"></button>
+      </span>
     </div>
   </header>
 
@@ -889,6 +921,94 @@
       <button type="button" id="modalCancel">取消</button>
       <button type="button" id="modalOk">确认修改</button>
     </div>
+  </div>
+</div>
+
+<div id="settingsMask" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="modal-card">
+    <h3 id="settingsTitle">设置</h3>
+    <div class="set-sec">通话质量（按需开启；每项注明作用与代价）</div>
+    <div class="set-row">
+      <label class="set-toggle" for="optNack"><input type="checkbox" id="optNack"><span><b>NACK 重传</b><em>丢帧自动补发，卡顿减少；代价：延迟增加约一个往返、弱网多耗流量。</em></span></label>
+    </div>
+    <div class="set-row">
+      <label class="set-toggle" for="optAec"><input type="checkbox" id="optAec"><span><b>AEC 回声消除</b><em>外放时消除回声；代价：多耗 CPU、双讲时可能压人声，戴耳机不用开。</em></span></label>
+    </div>
+    <div class="set-row">
+      <label class="set-toggle" for="optHighpass"><input type="checkbox" id="optHighpass"><span><b>播放端 80Hz 高通</b><em>压电竞耳机低频底噪；代价：声音稍薄。</em></span></label>
+    </div>
+    <div class="set-row">
+      <div class="set-inline">
+        <label for="brAuto"><input type="checkbox" id="brAuto" checked><b>码率自动自适应</b></label>
+        <span class="set-unit">下限</span><input id="brMin" type="number" min="0" max="48" step="0.5" value="0" aria-label="自适应下限 kbps">
+        <span class="set-unit">~ 上限</span><input id="brMax" type="number" min="0" max="48" step="0.5" value="48" aria-label="自适应上限 kbps">
+        <span class="set-unit">kbps</span>
+      </div>
+      <div class="set-inline">
+        <span class="set-unit">手动</span>
+        <input id="brRange" type="range" min="6" max="48" step="0.1" value="20" aria-label="手动固定码率（6 到 48 kbps）">
+        <input id="brNum" type="number" min="6" max="48" step="0.1" value="20" class="set-val" inputmode="decimal" aria-label="码率数值（kbps）">
+        <span class="set-unit">kbps</span>
+      </div>
+      <div id="brNote" class="set-desc"></div>
+      <div class="set-desc">自动时在设定范围内按丢包连续调节（默认 0~48 kbps，约 20 起步；下限 0 实际最低 6）；拖动滑块或输入数值即改为手动固定码率。拉高音质更好，代价是占带宽、弱网更卡。</div>
+    </div>
+    <div class="set-row">
+      <div class="set-inline">
+        <b>FEC 期望丢包率</b>
+        <input id="fecRange" type="range" min="0" max="40" step="1" value="15" aria-label="FEC 期望丢包率">
+        <input id="fecNum" type="number" min="0" max="40" step="1" value="15" class="set-val" aria-label="FEC 期望丢包率数值">
+        <span class="set-unit">%</span>
+      </div>
+      <div class="set-desc">拉高抗丢包强；代价：同码率下语音可用带宽减少（默认 15%）。<span id="fecWebNote">网页端 WebCodecs 不提供该参数，此处仅保存，桌面端生效。</span></div>
+    </div>
+    <div class="set-row">
+      <div class="set-inline">
+        <label for="optJitterAuto"><input type="checkbox" id="optJitterAuto" checked><b>抖动缓冲自动自适应</b></label>
+        <span class="set-unit">下限</span><input id="jitMin" type="number" min="20" max="200" step="5" value="40" aria-label="自动抖动下限 ms">
+        <span class="set-unit">~ 上限</span><input id="jitMax" type="number" min="20" max="200" step="5" value="80" aria-label="自动抖动上限 ms">
+        <span class="set-unit">ms</span>
+      </div>
+      <div class="set-inline">
+        <span class="set-unit">手动</span>
+        <input id="jitterRange" type="range" min="20" max="200" step="5" value="60" aria-label="手动固定抖动缓冲毫秒">
+        <input id="jitterNum" type="number" min="20" max="200" step="5" value="60" class="set-val" inputmode="numeric" aria-label="抖动缓冲毫秒">
+        <span class="set-unit">ms</span>
+      </div>
+      <div class="set-desc">自动时在设定上下限内按实测抖动连续调节（默认 40~80ms，上下限均可 20~200）；拖动滑块或输入数值即改为手动固定值（20~200ms）。拉大抗卡顿，代价是延迟变大。</div>
+    </div>
+    <div class="set-row">
+      <div class="set-inline">
+        <label for="optNs"><input type="checkbox" id="optNs" checked><b>降噪</b></label>
+        <span class="set-unit">强度</span>
+        <input id="nsRange" type="range" min="0" max="100" step="5" value="50" aria-label="降噪强度">
+        <input id="nsNum" type="number" min="0" max="100" step="5" value="50" class="set-val" aria-label="降噪强度数值">
+        <span class="set-unit">%</span>
+      </div>
+      <div class="set-desc">压低环境底噪；代价：多耗 CPU、强度过高可能吞字。网页端用浏览器噪声抑制 + 强度门限。</div>
+    </div>
+    <div class="set-row">
+      <div class="set-inline">
+        <b>VAD 阈值</b>
+        <input id="vadRange" type="range" min="0" max="1" step="0.01" value="0.5" aria-label="VAD 阈值">
+        <input id="vadNum" type="number" min="0" max="1" step="0.01" value="0.5" class="set-val" aria-label="VAD 阈值数值">
+        <span class="set-unit">尾音</span>
+        <input id="vadHangRange" type="range" min="0" max="1000" step="10" value="200" aria-label="VAD 尾音毫秒">
+        <input id="vadHangNum" type="number" min="0" max="1000" step="20" value="200" class="set-val" aria-label="VAD 尾音毫秒数值">
+        <span class="set-unit">ms</span>
+      </div>
+      <div class="set-desc">阈值越高越灵敏（更不容易吞字、也更耗流量）；尾音延长句尾发帧；代价：多耗流量。</div>
+    </div>
+    <div class="set-row">
+      <div class="set-inline">
+        <label for="optAgc"><input type="checkbox" id="optAgc" checked><b>AGC</b></label>
+        <span class="set-unit">目标 RMS</span>
+        <input id="agcRange" type="range" min="500" max="20000" step="100" value="4000" aria-label="AGC 目标 RMS">
+        <input id="agcNum" type="number" min="500" max="20000" step="100" value="4000" class="set-val" aria-label="AGC 目标 RMS 数值">
+      </div>
+      <div class="set-desc">自动把音量拉到目标 RMS；代价：多耗 CPU、环境噪声也会被放大。</div>
+    </div>
+    <div class="modal-actions"><button type="button" id="settingsClose">关闭</button></div>
   </div>
 </div>
 
@@ -1275,10 +1395,20 @@ class ChatroomCapture extends AudioWorkletProcessor {
     super();
     this.acc = new Float32Array(FRAME_LEN); this.n = 0;
     this.seq = 0; this.muted = false;
+    this.vadThreshold = 100; this.vadHangFrames = 10; this.hold = 0;
+    this.nsStrength = 0.5; this.noiseFloor = 0; this.nsGain = 1;
+    this.agcOn = true; this.agcTarget = 4000; this.agcGain = 1;
     this.port.onmessage = e => {
-      if (!e.data) return;
-      if (e.data.type === 'mute') this.muted = !!e.data.value;
-      if (e.data.type === 'reset') { this.n = 0; this.seq = 0; }
+      const d = e.data; if (!d) return;
+      if (d.type === 'mute') this.muted = !!d.value;
+      else if (d.type === 'reset') { this.n = 0; this.seq = 0; this.hold = 0; this.agcGain = 1; this.nsGain = 1; this.noiseFloor = 0; }
+      else if (d.type === 'audio') {
+        if (d.vadThreshold !== undefined) this.vadThreshold = d.vadThreshold;
+        if (d.vadHangoverMs !== undefined) this.vadHangFrames = Math.round(d.vadHangoverMs / 20);
+        if (d.nsStrength !== undefined) this.nsStrength = d.nsStrength;
+        if (d.agcOn !== undefined) this.agcOn = !!d.agcOn;
+        if (d.agcTargetRms !== undefined) this.agcTarget = d.agcTargetRms;
+      }
     };
   }
   process(inputs, outputs) {
@@ -1292,16 +1422,57 @@ class ChatroomCapture extends AudioWorkletProcessor {
       this.n += take; idx += take;
       if (this.n === FRAME_LEN) {
         const pcm = new Int16Array(FRAME_LEN);
-        let peak = 0, energy = 0;
         for (let i = 0; i < FRAME_LEN; i++) {
           let s = this.acc[i]; s = s < -1 ? -1 : (s > 1 ? 1 : s);
-          const v = s < 0 ? s * 0x8000 : s * 0x7FFF;
-          pcm[i] = v; energy += v * v;
-          const a = Math.abs(v); if (a > peak) peak = a;
+          pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        let energy = 0;
+        for (let i = 0; i < FRAME_LEN; i++) { const v = pcm[i]; energy += v * v; }
+        let rms = Math.sqrt(energy / FRAME_LEN);
+        // AGC: 向目标 RMS 平滑逼近(限制 0.25~4x), 静音不抬升
+        if (this.agcOn && rms > 25) {
+          let want = this.agcTarget / rms;
+          if (want < 0.25) want = 0.25; if (want > 4) want = 4;
+          this.agcGain += (want - this.agcGain) * (want < this.agcGain ? 0.25 : 0.05);
+          if (this.agcGain < 0.2) this.agcGain = 0.2; if (this.agcGain > 4) this.agcGain = 4;
+          for (let i = 0; i < FRAME_LEN; i++) {
+            let v = pcm[i] * this.agcGain;
+            if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+            pcm[i] = v;
+          }
+          energy = 0;
+          for (let i = 0; i < FRAME_LEN; i++) { const v = pcm[i]; energy += v * v; }
+          rms = Math.sqrt(energy / FRAME_LEN);
+        }
+        // 降噪强度: 自适应底噪门限(0=不处理; 与浏览器 noiseSuppression 叠加)
+        if (this.nsStrength > 0.001) {
+          if (this.noiseFloor <= 0) this.noiseFloor = Math.max(1, rms);
+          else if (rms < this.noiseFloor * 1.8) this.noiseFloor = this.noiseFloor * 0.95 + rms * 0.05;
+          else this.noiseFloor = this.noiseFloor * 0.999 + rms * 0.001;
+          const thr = this.noiseFloor * (1 + this.nsStrength * 4);
+          let g = 1;
+          if (rms < thr) g = Math.max(0.15, 1 - this.nsStrength * 0.85 * (1 - rms / (thr + 1)));
+          this.nsGain += (g - this.nsGain) * (g < this.nsGain ? 0.3 : 0.08);
+          if (this.nsGain < 0.12) this.nsGain = 0.12;
+          if (this.nsGain < 0.999) {
+            for (let i = 0; i < FRAME_LEN; i++) {
+              let v = pcm[i] * this.nsGain;
+              if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+              pcm[i] = v;
+            }
+          }
+        }
+        let peak = 0; energy = 0;
+        for (let i = 0; i < FRAME_LEN; i++) {
+          const v = pcm[i]; const a = v < 0 ? -v : v;
+          if (a > peak) peak = a; energy += v * v;
         }
         const level = Math.sqrt(energy / FRAME_LEN);
-        // VAD: 静音帧不发送; 接收端据此把停顿识别为新语音段而非丢包
-        if (!this.muted && peak > 100)
+        // VAD: 阈值 + 尾音保持; 静音帧不发送, 接收端据此把停顿识别为新语音段而非丢包
+        const loud = peak > this.vadThreshold;
+        if (loud) this.hold = this.vadHangFrames; else if (this.hold > 0) this.hold--;
+        const active = loud || this.hold > 0;
+        if (!this.muted && active)
           this.port.postMessage({pcm: pcm.buffer, seq: this.seq, level}, [pcm.buffer]);
         else
           this.port.postMessage({silent: true, level});
@@ -1318,13 +1489,39 @@ class ChatroomPlayback extends AudioWorkletProcessor {
   constructor() {
     super();
     this.speakers = new Map();
+    this.autoJitter = true; this.fixedMs = 60; this.jitMinMs = 40; this.jitMaxMs = 80;
+    this.hpOn = false; this.hpB0 = 1; this.hpB1 = 0; this.hpB2 = 0; this.hpA1 = 0; this.hpA2 = 0;
+    this.hpZ1 = 0; this.hpZ2 = 0;
     this.port.onmessage = e => this.onMsg(e.data);
   }
+  setHighpass(on) {
+    this.hpOn = !!on; this.hpZ1 = 0; this.hpZ2 = 0;
+    if (!this.hpOn) return;
+    const w0 = 2 * Math.PI * 80 / sampleRate, c = Math.cos(w0), s = Math.sin(w0), q = 0.70710678;
+    const alpha = s / (2 * q), a0 = 1 + alpha;
+    this.hpB0 = ((1 + c) / 2) / a0; this.hpB1 = -(1 + c) / a0; this.hpB2 = ((1 + c) / 2) / a0;
+    this.hpA1 = (-2 * c) / a0; this.hpA2 = (1 - alpha) / a0;
+  }
   target(s) {
-    const ms = Math.max(40, Math.min(80, 40 + s.jitter * 1000 * 2));
+    let ms;
+    if (this.autoJitter) {
+      // 与码率一致: 在设定上下限内按实测抖动连续调节
+      const lo = Math.max(20, Math.min(200, this.jitMinMs));
+      const hi = Math.max(lo, Math.min(200, this.jitMaxMs));
+      ms = Math.max(lo, Math.min(hi, lo + s.jitter * 1000 * 2));
+    } else ms = Math.max(20, Math.min(200, this.fixedMs));
     return Math.floor(ms * sampleRate / 1000);
   }
   onMsg(d) {
+    if (!d) return;
+    if (d.type === 'audio') {
+      if (d.jitterAuto !== undefined) this.autoJitter = !!d.jitterAuto;
+      if (d.jitterMin !== undefined) this.jitMinMs = Math.max(20, Math.min(200, d.jitterMin));
+      if (d.jitterMax !== undefined) this.jitMaxMs = Math.max(20, Math.min(200, d.jitterMax));
+      if (d.jitterMs !== undefined) this.fixedMs = Math.max(20, Math.min(200, d.jitterMs));
+      if (d.highpass !== undefined) this.setHighpass(d.highpass);
+      return;
+    }
     if (d.type === 'gain') { const s = this.speakers.get(d.id); if (s) s.gain = d.v; return; }
     if (d.type === 'remove') { this.speakers.delete(d.id); return; }
     if (d.type === 'clear') {
@@ -1374,6 +1571,15 @@ class ChatroomPlayback extends AudioWorkletProcessor {
       const chunk = s.q.splice(0, Math.min(n, s.q.length));
       for (let i = 0; i < chunk.length; i++) out[i] += chunk[i] * s.gain;
       if (s.q.length === 0) s.started = false;
+    }
+    if (this.hpOn) {
+      for (let i = 0; i < n; i++) {
+        const x = out[i];
+        const y = this.hpB0 * x + this.hpZ1;
+        this.hpZ1 = this.hpB1 * x - this.hpA1 * y + this.hpZ2;
+        this.hpZ2 = this.hpB2 * x - this.hpA2 * y;
+        out[i] = y;
+      }
     }
     for (let i = 0; i < n; i++) out[i] = Math.max(-1, Math.min(1, out[i]));
     return true;
@@ -1533,8 +1739,255 @@ async function ensureWorklet(ctx) {
 let opusEnc = null;                 // AudioEncoder
 const opusDecs = new Map();         // fromId -> AudioDecoder (Opus 解码有状态)
 const OPUS_CFG_E = {codec: "opus", sampleRate: 48000, numberOfChannels: 1,
-                    bitrate: 32000, latencyMode: "realtime"};
+                    bitrate: 20000, latencyMode: "realtime"};
 const OPUS_CFG_D = {codec: "opus", sampleRate: 48000, numberOfChannels: 1};
+
+/* ============ 通话质量设置(默认按需开启/保持当前值; 写入本机 localStorage) ============
+   每项对应桌面端同名设置:
+     NACK 重传 / AEC / 80Hz 高通 / 码率范围 / FEC / 抖动缓冲 / 降噪强度 / VAD / AGC */
+const AUDIO_KEY = "lightweight_chat_audio_opts_v1";
+const AUDIO_DEFAULTS = {
+  bitrateAuto: true, brMinKbps: 0, brMaxKbps: 48, manualKbps: 20,
+  nack: false, aec: false, highpass: false, fecLoss: 15,
+  jitterAuto: true, jitterMinMs: 40, jitterMaxMs: 80, jitterMs: 60,
+  ns: true, nsStrength: 50, vadThreshold: 0.5, vadHangoverMs: 200,
+  agc: true, agcTargetRms: 4000
+};
+let audioOpts = Object.assign({}, AUDIO_DEFAULTS);
+function clampNum(v, lo, hi, def) {
+  v = Number(v);
+  if (!isFinite(v)) return def;
+  if (v < lo) v = lo; if (v > hi) v = hi;
+  return v;
+}
+function normalizeAudioOpts() {
+  audioOpts.brMinKbps = clampNum(audioOpts.brMinKbps, 0, 48, 0);
+  audioOpts.brMaxKbps = clampNum(audioOpts.brMaxKbps, 0, 48, 48);
+  if (audioOpts.brMinKbps > audioOpts.brMaxKbps) {
+    const t = audioOpts.brMinKbps; audioOpts.brMinKbps = audioOpts.brMaxKbps; audioOpts.brMaxKbps = t;
+  }
+  audioOpts.manualKbps = clampNum(audioOpts.manualKbps, 6, 48, 20);
+  audioOpts.fecLoss = Math.round(clampNum(audioOpts.fecLoss, 0, 40, 15));
+  audioOpts.jitterMinMs = Math.round(clampNum(audioOpts.jitterMinMs, 20, 200, 40));
+  audioOpts.jitterMaxMs = Math.round(clampNum(audioOpts.jitterMaxMs, 20, 200, 80));
+  if (audioOpts.jitterMinMs > audioOpts.jitterMaxMs) {
+    const t = audioOpts.jitterMinMs; audioOpts.jitterMinMs = audioOpts.jitterMaxMs; audioOpts.jitterMaxMs = t;
+  }
+  audioOpts.jitterMs = Math.round(clampNum(audioOpts.jitterMs, 20, 200, 60));
+  audioOpts.nsStrength = Math.round(clampNum(audioOpts.nsStrength, 0, 100, 50));
+  audioOpts.vadThreshold = clampNum(audioOpts.vadThreshold, 0, 1, 0.5);
+  audioOpts.vadHangoverMs = Math.round(clampNum(audioOpts.vadHangoverMs, 0, 1000, 200));
+  audioOpts.agcTargetRms = Math.round(clampNum(audioOpts.agcTargetRms, 500, 20000, 4000));
+  for (const k of ["bitrateAuto", "nack", "aec", "highpass", "jitterAuto", "ns", "agc"])
+    audioOpts[k] = !!audioOpts[k];
+}
+function loadAudioOpts() {
+  try {
+    const raw = localStorage.getItem(AUDIO_KEY);
+    if (raw) {
+      const o = JSON.parse(raw);
+      if (o && typeof o === "object") {
+        for (const k in AUDIO_DEFAULTS) if (o[k] !== undefined) audioOpts[k] = o[k];
+      }
+    }
+  } catch (_) {}
+  normalizeAudioOpts();
+}
+function saveAudioOpts() {
+  try { localStorage.setItem(AUDIO_KEY, JSON.stringify(audioOpts)); } catch (_) {}
+}
+function applyAudioOptsToNodes() {
+  try {
+    if (playbackNode) playbackNode.port.postMessage({type: "audio",
+      jitterAuto: audioOpts.jitterAuto, jitterMin: audioOpts.jitterMinMs, jitterMax: audioOpts.jitterMaxMs,
+      jitterMs: audioOpts.jitterMs, highpass: audioOpts.highpass});
+  } catch (_) {}
+  try {
+    if (captureNode) {
+      const thr = Math.max(1, Math.round(100 + (0.5 - audioOpts.vadThreshold) * 200));
+      captureNode.port.postMessage({type: "audio",
+        vadThreshold: thr, vadHangoverMs: audioOpts.vadHangoverMs,
+        nsStrength: audioOpts.ns ? audioOpts.nsStrength / 100 : 0,
+        agcOn: audioOpts.agc, agcTargetRms: audioOpts.agcTargetRms});
+    }
+  } catch (_) {}
+}
+
+/* 自适应码率(默认 0~48kbps 可调上下限; 范围内任意值, 100bps 量化; 约 20k 起步):
+   接收方向 2s 窗口丢包率: >=25% 立即 x0.5; 连续 2 窗口 >=10% x0.85;
+   连续 3 窗口 <=3% x1.15; 中间保持; 样本 <25 帧(静音)忽略. 下限 0 实际最低 6kbps. */
+const BR_START = 20000;
+const BR_MIN_FRAMES = 25, BR_DROP_LOSS = 0.10, BR_SEVERE_LOSS = 0.25, BR_RECOVER_LOSS = 0.03;
+const BR_BAD_WINDOWS = 2, BR_GOOD_WINDOWS = 3, BR_WINDOW_MS = 2000;
+const BR_DOWN = 0.85, BR_SEVERE = 0.50, BR_UP = 1.15;
+let brAuto = true, brBps = BR_START, brBad = 0, brGood = 0;
+let rxWinLost = 0, rxWinRecv = 0, rxWinStart = 0;
+const rxLastSeq = new Map();        // fromId -> 上次收到的 Opus 序号
+function brLoBps() { return Math.max(6000, Math.round(audioOpts.brMinKbps * 1000)); }
+function brHiBps() {
+  let hi = Math.min(48000, Math.round(audioOpts.brMaxKbps * 1000));
+  const lo = brLoBps();
+  return hi < lo ? lo : hi;
+}
+function clampBr(bps) {
+  let lo = brLoBps(), hi = brHiBps();
+  bps = Math.round(bps);
+  if (bps < lo) bps = lo;
+  if (bps > hi) bps = hi;
+  bps = Math.round(bps / 100) * 100;
+  if (bps < lo) bps = lo;
+  if (bps > hi) bps = hi;
+  return bps;
+}
+function kbpsOf(bps) { return Math.round(bps / 100) / 10; }
+function resetBrCounters() {
+  brBad = 0; brGood = 0;
+  rxWinLost = 0; rxWinRecv = 0; rxWinStart = 0;
+  rxLastSeq.clear();
+}
+function resetBitrateControl() {
+  resetBrCounters();
+  if (brAuto) brBps = clampBr(BR_START);
+  syncBitrateUI();
+}
+function applyBitrateNow() {
+  OPUS_CFG_E.bitrate = brBps;
+  if (opusEnc && opusEnc.state === "configured") {
+    try { opusEnc.configure(OPUS_CFG_E); } catch (_) {}
+  }
+  syncBitrateUI();
+}
+function noteRxOpusSeq(from, seq) {
+  const last = rxLastSeq.get(from);
+  const gap = last === undefined ? 1 : ((seq - last) & 0xffff);
+  if (last !== undefined && (gap === 0 || gap >= 0x8000)) return;   // 重复/重传旧包不计入统计
+  rxLastSeq.set(from, seq);
+  if (gap !== 0) rxWinRecv += 1;
+  if (last !== undefined && gap >= 2 && gap <= 8) rxWinLost += gap - 1;
+  const now = performance.now();
+  if (!rxWinStart) { rxWinStart = now; return; }
+  if (now - rxWinStart < BR_WINDOW_MS) return;
+  rxWinStart = now;
+  const lost = rxWinLost, recv = rxWinRecv;
+  rxWinLost = 0; rxWinRecv = 0;
+  const frames = lost + recv;
+  if (frames < BR_MIN_FRAMES) return;     // 静音/样本不足窗口忽略(同桌面端)
+  if (!brAuto) return;                    // 手动模式: 不自动改码率
+  const loss = lost / frames;
+  const prev = brBps;
+  if (loss >= BR_SEVERE_LOSS) { brBps = clampBr(brBps * BR_SEVERE); brBad = 0; brGood = 0; }
+  else if (loss >= BR_DROP_LOSS) { brGood = 0; if (++brBad >= BR_BAD_WINDOWS) { brBps = clampBr(brBps * BR_DOWN); brBad = 0; } }
+  else if (loss <= BR_RECOVER_LOSS) { brBad = 0; if (++brGood >= BR_GOOD_WINDOWS) { brBps = clampBr(brBps * BR_UP); brGood = 0; } }
+  else { brBad = 0; brGood = 0; }
+  if (brBps !== prev) applyBitrateNow();
+}
+function syncBitrateUI() {
+  const rg = $("brRange"), num = $("brNum"), auto = $("brAuto"), note = $("brNote");
+  const mn = $("brMin"), mx = $("brMax");
+  const k = kbpsOf(brBps);
+  if (rg) rg.value = String(k);
+  if (num && document.activeElement !== num) num.value = String(k);
+  if (auto) auto.checked = brAuto;
+  if (mn && document.activeElement !== mn) mn.value = String(audioOpts.brMinKbps);
+  if (mx && document.activeElement !== mx) mx.value = String(audioOpts.brMaxKbps);
+  if (note) {
+    const mode = brAuto ? "自动" : "手动";
+    const extra = audioOpts.brMinKbps === 0 ? "（下限 0 实际最低 6）" : "";
+    note.textContent = mode + "（当前 " + k + " kbps，范围 " + audioOpts.brMinKbps + "~" + audioOpts.brMaxKbps + " kbps" + extra + "）";
+  }
+}
+function applyManualBitrateKbps(v) {
+  const k = parseFloat(v);
+  if (!isFinite(k) || k < 6 || k > 48) return false;
+  brAuto = false;
+  audioOpts.bitrateAuto = false;
+  brBps = clampBr(k * 1000);
+  audioOpts.manualKbps = kbpsOf(brBps);
+  brBad = 0; brGood = 0;
+  applyBitrateNow();
+  saveAudioOpts();
+  syncBitrateUI();
+  return true;
+}
+function applyBitrateBounds() {
+  normalizeAudioOpts();
+  brBad = 0; brGood = 0;
+  brBps = clampBr(brBps);
+  if (brAuto) applyBitrateNow();
+  saveAudioOpts();
+  syncBitrateUI();
+}
+
+/* ---------- NACK 重传: 乱序包先按序号重排, 缺口请求服务端补发, 80ms 未到则跳过 ---------- */
+const NACK_HOLD_MS = 80, NACK_MAX_GAP = 8;
+const nackState = new Map();   // from -> {expected, frames, waitSince, lastReq}
+let nackTimer = null;
+function stopNackState() {
+  if (nackTimer) { clearInterval(nackTimer); nackTimer = null; }
+  nackState.clear();
+}
+function nackTick() {
+  if (!inVoice) { stopNackState(); return; }
+  const now = performance.now();
+  for (const from of Array.from(nackState.keys())) drainNack(from, now);
+}
+function ensureNackTimer() {
+  if (!nackTimer) nackTimer = setInterval(nackTick, 20);
+}
+function onOpusPacket(from, seq, bytes) {
+  if (!audioOpts.nack) { decodeOpus(from, seq, bytes); return; }
+  ensureNackTimer();
+  let st = nackState.get(from);
+  if (!st) { st = {expected: seq, frames: new Map(), waitSince: 0, lastReq: new Map()}; nackState.set(from, st); }
+  const ahead = (seq - st.expected) & 0xffff;
+  if (ahead > NACK_MAX_GAP && ahead < 0x8000 && st.frames.size === 0) {
+    st.expected = seq; st.waitSince = 0;
+  }
+  if (st.frames.has(seq)) return;        // 重复重传
+  st.frames.set(seq, bytes);
+  const gap = (seq - st.expected) & 0xffff;
+  if (gap > 0 && gap <= NACK_MAX_GAP) {
+    const now = performance.now();
+    const ask = [];
+    for (let k = 0; k < gap && ask.length < 8; k++) {
+      const miss = (st.expected + k) & 0xffff;
+      if (st.frames.has(miss)) continue;
+      const last = st.lastReq.get(miss) || 0;
+      if (now - last > 150) { ask.push(miss); st.lastReq.set(miss, now); }
+    }
+    if (ask.length && ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({type: "nack", target: from, seqs: ask})); } catch (_) {}
+    }
+    for (const [sq, t0] of st.lastReq) if (now - t0 > 2000) st.lastReq.delete(sq);
+  }
+  drainNack(from, performance.now());
+}
+function drainNack(from, now) {
+  const st = nackState.get(from);
+  if (!st) return;
+  for (let guard = 0; guard < 128; guard++) {
+    if (st.frames.has(st.expected)) {
+      const bytes = st.frames.get(st.expected);
+      st.frames.delete(st.expected);
+      decodeOpus(from, st.expected, bytes);
+      st.expected = (st.expected + 1) & 0xffff;
+      st.waitSince = 0;
+      continue;
+    }
+    if (st.frames.size === 0) break;
+    if (!st.waitSince) { st.waitSince = now; break; }
+    if (now - st.waitSince < NACK_HOLD_MS) break;
+    // 超时: 跳到最近的前向可用帧(最多 64 帧), 其间缺口交给播放端静音/后续帧
+    let best = -1, bestD = 9999;
+    for (const sq of st.frames.keys()) {
+      const d = (sq - st.expected) & 0xffff;
+      if (d > 0 && d < bestD) { bestD = d; best = sq; }
+    }
+    if (best < 0 || bestD > 64) { st.frames.clear(); break; }
+    st.expected = best;
+    st.waitSince = 0;
+  }
+}
 
 function webcodecsReady() {
   return !!(window.AudioEncoder && window.AudioDecoder &&
@@ -1559,7 +2012,11 @@ async function initOpusCodecs() {
       },
       error: () => {}
     });
+    resetBrCounters();                        // 每次入语音重新开始统计
+    if (brAuto) brBps = clampBr(BR_START);    // 自动: 从 20k(或范围内最近值)起步; 手动: 保持设定值
+    OPUS_CFG_E.bitrate = brBps;
     opusEnc.configure(OPUS_CFG_E);
+    syncBitrateUI();
     opusTxSeq = txSeq;   // 续用当前连接序号
     return true;
   } catch (_) { return false; }
@@ -1692,7 +2149,10 @@ function onBinaryFrame(buf) {
   const payload = buf.slice(7);
   lastAudioTs[from] = Date.now();
   if (magic === BIN_MAGIC_OPUS) {
-    decodeOpus(from, seq, new Uint8Array(payload));  // Opus 解码 -> PCM -> 播放
+    if (opusAudio) {
+      noteRxOpusSeq(from, seq);                      // 丢包统计 -> 自适应码率
+      onOpusPacket(from, seq, new Uint8Array(payload));  // NACK 开启时先重排, 否则直接解码
+    }
   } else {
     feedPlay(from, seq, payload);                     // 旧 PCM 帧
   }
@@ -1925,8 +2385,9 @@ async function refreshDeviceList(updateHint) {
   return info;
 }
 function buildMicConstraints(deviceId) {
-  const audio = { echoCancellation: true, noiseSuppression: true,
-                  autoGainControl: true, channelCount: 1, sampleRate: SR };
+  // AEC 默认关; 降噪用浏览器 noiseSuppression + 采集 worklet 强度门限; AGC 由采集 worklet 按目标 RMS 处理
+  const audio = { echoCancellation: !!audioOpts.aec, noiseSuppression: !!audioOpts.ns,
+                  autoGainControl: false, channelCount: 1, sampleRate: SR };
   if (deviceId) audio.deviceId = { exact: deviceId };
   return { audio };
 }
@@ -1967,6 +2428,7 @@ function attachCaptureStream(stream) {
       if (d.silent) return;
       sendPcmFrame(d.seq, new Uint8Array(d.pcm));
     };
+    applyAudioOptsToNodes();
     if (muted) { try { captureNode.port.postMessage({type: "mute", value: true}); } catch (_) {} }
   } else {
     legacyProc = audioCtx.createScriptProcessor(FRAME_LEN, 1, 1);
@@ -1985,6 +2447,23 @@ function attachCaptureStream(stream) {
       sendRawFrame(BIN_MAGIC, ++txSeq & 0xffff, downsampleFloatToPcm8k(ch, audioCtx.sampleRate));
     };
   }
+}
+async function reapplyMicCapture() {
+  // 设置里改 AEC/降噪后立即按新约束重开采集(不断开语音/播放/编码)
+  if (!inVoice || !audioCtx || switchingMic) return;
+  switchingMic = true;
+  const gen = voiceGen;
+  detachCapture();
+  try {
+    const res = await acquireMicStream(micDeviceId);
+    if (gen !== voiceGen || !inVoice || !audioCtx) {
+      if (res && res.stream) res.stream.getTracks().forEach(t => t.stop());
+    } else {
+      localStream = res.stream;
+      attachCaptureStream(res.stream);
+    }
+  } catch (_) {}
+  switchingMic = false;
 }
 async function setSinkIdCompat(ctx, id) {
   if (!ctx || typeof ctx.setSinkId !== "function") throw new Error("当前浏览器不支持切换扬声器");
@@ -2239,6 +2718,7 @@ async function startVoice() {
       playbackNode = new AudioWorkletNode(audioCtx, "chatroom-playback",
         {numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1]});
       playbackNode.connect(audioCtx.destination);
+      applyAudioOptsToNodes();
     }
     attachCaptureStream(localStream);
   } catch (e) {
@@ -2291,6 +2771,10 @@ function stopVoice() {
   Object.keys(lastAudioTs).forEach(id => delete lastAudioTs[id]);
   Object.keys(peerGain).forEach(id => delete peerGain[id]);
   closeOpusCodecs();
+  stopNackState();
+  resetBrCounters();
+  if (brAuto) brBps = clampBr(BR_START);
+  syncBitrateUI();
   if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
 }
 function resetVoiceUI() {
@@ -2409,6 +2893,160 @@ $("themeBtn").onclick = () => {
   applyTheme(next);
   try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
 };
+
+/* ---------- 设置弹层: 通话质量(每项带说明/代价; 默认关闭或保持当前值) ---------- */
+function syncAudioOptsUI() {
+  const setCheck = (id, v) => { const e = $(id); if (e) e.checked = !!v; };
+  const setVal = (id, v) => { const e = $(id); if (e) e.value = String(v); };
+  setCheck("optNack", audioOpts.nack);
+  setCheck("optAec", audioOpts.aec);
+  setCheck("optHighpass", audioOpts.highpass);
+  setCheck("optJitterAuto", audioOpts.jitterAuto);
+  setCheck("optNs", audioOpts.ns);
+  setCheck("optAgc", audioOpts.agc);
+  setVal("fecRange", audioOpts.fecLoss); setVal("fecNum", audioOpts.fecLoss);
+  setVal("jitMin", audioOpts.jitterMinMs); setVal("jitMax", audioOpts.jitterMaxMs);
+  setVal("jitterRange", audioOpts.jitterMs); setVal("jitterNum", audioOpts.jitterMs);
+  setVal("nsRange", audioOpts.nsStrength); setVal("nsNum", audioOpts.nsStrength);
+  setVal("vadRange", audioOpts.vadThreshold); setVal("vadNum", audioOpts.vadThreshold);
+  setVal("vadHangRange", audioOpts.vadHangoverMs); setVal("vadHangNum", audioOpts.vadHangoverMs);
+  setVal("agcRange", audioOpts.agcTargetRms); setVal("agcNum", audioOpts.agcTargetRms);
+  // 禁用状态: FEC 仅桌面端生效; 抖动固定值仅在关闭自动后可用; 降噪/AGC 关闭时强度不可调
+  const dis = (id, d) => { const e = $(id); if (e) e.disabled = !!d; };
+  dis("fecRange", true); dis("fecNum", true);
+  dis("jitterRange", audioOpts.jitterAuto); dis("jitterNum", audioOpts.jitterAuto);
+  dis("nsRange", !audioOpts.ns); dis("nsNum", !audioOpts.ns);
+  dis("agcRange", !audioOpts.agc); dis("agcNum", !audioOpts.agc);
+}
+(function initAudioSettingsUi() {
+  loadAudioOpts();
+  brAuto = audioOpts.bitrateAuto;
+  brBps = brAuto ? clampBr(BR_START) : clampBr(audioOpts.manualKbps * 1000);
+  const num = (id) => { const e = $(id); return e ? e.value : ""; };
+  function wireRangeNum(rangeId, numId, getter, setter) {
+    const rg = $(rangeId), nm = $(numId);
+    const commit = v => {
+      const val = parseFloat(v);
+      if (!isFinite(val)) return false;
+      setter(val);
+      normalizeAudioOpts();
+      saveAudioOpts();
+      applyAudioOptsToNodes();
+      syncAudioOptsUI();
+      return true;
+    };
+    if (rg) {
+      rg.addEventListener("input", () => { commit(rg.value); });
+      rg.addEventListener("change", () => { commit(rg.value); });
+    }
+    if (nm) {
+      const c = () => { if (!commit(nm.value)) nm.value = String(getter()); };
+      nm.addEventListener("change", c);
+      nm.addEventListener("keydown", ev => { if (ev.key === "Enter") { c(); nm.blur(); } });
+    }
+  }
+  wireRangeNum("fecRange", "fecNum", () => audioOpts.fecLoss, v => { audioOpts.fecLoss = Math.round(clampNum(v, 0, 40, 15)); });
+  wireRangeNum("jitterRange", "jitterNum", () => audioOpts.jitterMs, v => {
+    audioOpts.jitterMs = Math.round(clampNum(v, 20, 200, 60)); audioOpts.jitterAuto = false;
+  });
+  // 自动抖动上下限(20~200 ms; 自动时在设定范围内按实测抖动调节, 同码率上下限)
+  const wireJitBound = (id, key) => {
+    const e = $(id);
+    if (!e) return;
+    const commit = () => {
+      let v = parseFloat(e.value);
+      if (!isFinite(v)) v = AUDIO_DEFAULTS[key];
+      audioOpts[key] = Math.round(clampNum(v, 20, 200, AUDIO_DEFAULTS[key]));
+      normalizeAudioOpts();
+      saveAudioOpts();
+      applyAudioOptsToNodes();
+      syncAudioOptsUI();
+    };
+    e.addEventListener("change", commit);
+    e.addEventListener("keydown", ev => { if (ev.key === "Enter") { commit(); e.blur(); } });
+  };
+  wireJitBound("jitMin", "jitterMinMs");
+  wireJitBound("jitMax", "jitterMaxMs");
+  wireRangeNum("nsRange", "nsNum", () => audioOpts.nsStrength, v => { audioOpts.nsStrength = Math.round(clampNum(v, 0, 100, 50)); });
+  wireRangeNum("vadRange", "vadNum", () => audioOpts.vadThreshold, v => { audioOpts.vadThreshold = clampNum(v, 0, 1, 0.5); });
+  wireRangeNum("vadHangRange", "vadHangNum", () => audioOpts.vadHangoverMs, v => { audioOpts.vadHangoverMs = Math.round(clampNum(v, 0, 1000, 200)); });
+  wireRangeNum("agcRange", "agcNum", () => audioOpts.agcTargetRms, v => { audioOpts.agcTargetRms = Math.round(clampNum(v, 500, 20000, 4000)); });
+
+  const wireCheck = (id, apply) => {
+    const e = $(id);
+    if (!e) return;
+    e.addEventListener("change", () => {
+      apply(!!e.checked);
+      normalizeAudioOpts();
+      saveAudioOpts();
+      applyAudioOptsToNodes();
+      syncAudioOptsUI();
+      syncBitrateUI();
+    });
+  };
+  wireCheck("optNack", v => { audioOpts.nack = v; if (!v) stopNackState(); });
+  wireCheck("optAec", v => { audioOpts.aec = v; if (inVoice) reapplyMicCapture(); });
+  wireCheck("optHighpass", v => { audioOpts.highpass = v; });
+  wireCheck("optJitterAuto", v => { audioOpts.jitterAuto = v; });
+  wireCheck("optNs", v => { audioOpts.ns = v; if (inVoice) reapplyMicCapture(); });
+  wireCheck("optAgc", v => { audioOpts.agc = v; });
+
+  // 码率自动开关
+  const auto = $("brAuto");
+  if (auto) {
+    auto.addEventListener("change", () => {
+      brAuto = auto.checked;
+      audioOpts.bitrateAuto = brAuto;
+      brBad = 0; brGood = 0;
+      if (brAuto) { brBps = clampBr(brBps); applyBitrateNow(); }
+      else { audioOpts.manualKbps = kbpsOf(brBps); }
+      saveAudioOpts();
+      syncBitrateUI();
+    });
+  }
+  // 码率上下限(0~48 kbps; 自动时在当前范围内自适应)
+  const wireBound = (id, key) => {
+    const e = $(id);
+    if (!e) return;
+    const commit = () => {
+      let v = parseFloat(e.value);
+      if (!isFinite(v)) v = AUDIO_DEFAULTS[key];
+      audioOpts[key] = clampNum(v, 0, 48, AUDIO_DEFAULTS[key]);
+      normalizeAudioOpts();
+      applyBitrateBounds();
+    };
+    e.addEventListener("change", commit);
+    e.addEventListener("keydown", ev => { if (ev.key === "Enter") { commit(); e.blur(); } });
+  };
+  wireBound("brMin", "brMinKbps");
+  wireBound("brMax", "brMaxKbps");
+
+  // 手动滑块 / 数字输入(6~48 kbps, 修改即切手动)
+  const rg = $("brRange"), bn = $("brNum");
+  if (rg) {
+    rg.addEventListener("input", () => { applyManualBitrateKbps(rg.value); });
+    rg.addEventListener("change", () => { applyManualBitrateKbps(rg.value); });
+  }
+  if (bn) {
+    const commit = () => {
+      if (!applyManualBitrateKbps(bn.value)) { bn.value = String(kbpsOf(brBps)); }
+      syncBitrateUI();
+    };
+    bn.addEventListener("change", commit);
+    bn.addEventListener("keydown", ev => { if (ev.key === "Enter") { commit(); bn.blur(); } });
+  }
+
+  const btn = $("settingsBtn"), mask = $("settingsMask"), close = $("settingsClose");
+  if (btn && mask) {
+    const shut = () => mask.classList.remove("show");
+    btn.onclick = () => { mask.classList.add("show"); syncAudioOptsUI(); syncBitrateUI(); };
+    if (close) close.onclick = shut;
+    mask.addEventListener("click", ev => { if (ev.target === mask) shut(); });
+    document.addEventListener("keydown", ev => { if (ev.key === "Escape" && mask.classList.contains("show")) shut(); });
+  }
+  syncAudioOptsUI();
+  syncBitrateUI();
+})();
 
 /* ---------- 口令显示切换 (只改 input type, 不动值) ---------- */
 [["roomPwdToggle", "roomPwd", "房间密码"]].forEach(([btnId, inpId, label]) => {

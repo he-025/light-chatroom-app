@@ -1,6 +1,6 @@
 // 轻量多人聊天室 · 原生极轻量客户端 (C++ / Win32)
 // 无 Python / Tk / OpenSSL / PortAudio 运行时: WinHTTP(WebSocket+TLS) + WinMM + BCrypt + GDI
-// 协议: JSON WebSocket(/ws); 语音为 48kHz Opus(20ms 帧, 约 32kbps, FEC+DTX),
+// 协议: JSON WebSocket(/ws); 语音为 48kHz Opus(20ms 帧, 48/32/24/16kbps 四档自适应, FEC+DTX 冗余15%),
 // 二进制帧 [0xA2][seq][opus包], 能力协商 cap.opus; 与旧 PCM 客户端同房互不互通。
 // /update/* 在线更新(清单 + SHA-256 校验 + 替换重启)。
 
@@ -22,6 +22,10 @@
 #include <shellapi.h>
 #include <bcrypt.h>
 #include <objbase.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <uxtheme.h>
+#include <mmdeviceapi.h>
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
@@ -31,6 +35,8 @@
 #include <vector>
 #include <deque>
 #include <unordered_map>
+#include <unordered_set>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <condition_variable>
@@ -42,28 +48,32 @@
 #include <cmath>
 #include <malloc.h>
 #include <opus/opus.h>
+#include "voice_quality.h"
+#include "voice_dsp.h"
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
 #endif
 
-static const char* CLIENT_VERSION = "1.7.2";
+static const char* CLIENT_VERSION = "1.7.7";
 static const wchar_t* APP_TITLE = L"轻量多人聊天室 · 原生客户端";
-static const char* UA_CLIENT = "LightChatroomNative/1.7.2";
+static const char* UA_CLIENT = "LightChatroomNative/1.7.7";
 static const char* UA_UPDATER = "LightChatroomUpdater/1.0";
 
 static const int SR = 48000;         // 采样率(Opus/RNNoise 原生 48kHz)
 static const int CAP_FRAME = 960;    // 采集帧采样数(20ms @48kHz, Opus 帧长)
 static const int OUT_BLOCK = 960;    // 播放缓冲采样数(20ms), 与采集帧 CAP_FRAME 对齐
-static const int OPUS_BITRATE = 32000; // Opus 码率(bps), 约为旧 PCM 的 1/4
+static const int QUALITY_WINDOW_MS = 2000; // 丢包统计/码率评估窗口(2s)
 static const int HIST_MAX = 1000;    // 本机每个房间最多保留条数
 [[maybe_unused]] static const uint8_t BIN_MAGIC = 0xA1;       // 旧 PCM 帧(仅识别, 不再发送)
 static const uint8_t BIN_MAGIC_OPUS = 0xA2;  // Opus 帧
 static const int BIN_C2S_HEAD = 3;   // [0xA1][seq:2B 大端]
 static const int BIN_S2C_HEAD = 7;   // [0xA1][from:4B][seq:2B][pcm...]
 // 自适应抖动缓冲: 与 Python 版 native_client.py 的 push_frame 口径一致
-static const double JITTER_MIN_MS = 40.0;
-static const double JITTER_MAX_MS = 80.0;
+static const int JITTER_MIN_MS = 40;   // 自动抖动缓冲默认下限 ms
+static const int JITTER_MAX_MS = 80;   // 自动抖动缓冲默认上限 ms
+static const int JITTER_LO_LIMIT = 20; // 可调范围极限 ms
+static const int JITTER_HI_LIMIT = 200;
 // 应用层心跳/半开检测: WinHTTP 内部自动回应服务端 PING, 控制帧对应用不可见,
 // 所以复用服务端已有的 signal 定向回显通道做探测(不广播、不写聊天记录),
 // 由看门狗按"最近一次收到服务端帧"判定半开。
@@ -440,9 +450,67 @@ static std::wstring exe_path() {
     DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
     return std::wstring(buf, n);
 }
-static std::wstring config_path() { return exe_dir() + L"\\native_client_config.json"; }
+// 配置放在 %APPDATA%\LightChatroom\native_client_config.json(与更新/安装目录解耦, 升级不丢设置);
+// 旧版放在 exe 同目录: 首次启动自动复制迁移到 APPDATA, 保留旧文件不删.
+static std::wstring config_dir() {
+    wchar_t buf[1024];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
+    if (!n || n >= sizeof(buf) / sizeof(buf[0])) return exe_dir();
+    std::wstring s(buf, n);
+    while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+    if (s.empty()) return exe_dir();
+    return s + L"\\LightChatroom";
+}
+static std::wstring config_path() { return config_dir() + L"\\native_client_config.json"; }
+static std::wstring legacy_config_path() { return exe_dir() + L"\\native_client_config.json"; }
+static bool ensure_config_dir_rec(const std::wstring& d) {
+    if (d.empty()) return false;
+    if (GetFileAttributesW(d.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    size_t pos = d.find_last_of(L"\\/");
+    if (pos != std::wstring::npos && pos > 2) {
+        std::wstring parent = d.substr(0, pos);
+        ensure_config_dir_rec(parent);
+    }
+    if (CreateDirectoryW(d.c_str(), nullptr)) return true;
+    return GetLastError() == ERROR_ALREADY_EXISTS;
+}
+static bool ensure_config_dir() { return ensure_config_dir_rec(config_dir()); }
+static void migrate_legacy_config() {
+    std::wstring prim = config_path(), legacy = legacy_config_path();
+    if (prim == legacy) return;
+    if (GetFileAttributesW(prim.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    if (GetFileAttributesW(legacy.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    ensure_config_dir();
+    CopyFileW(legacy.c_str(), prim.c_str(), FALSE);
+}
 
-struct ConfigData { std::wstring server, nickname, room, password, room_password, owner_token, owner_room; int mic_device = 0, speaker_device = 0; };
+// 通话质量设置(全局一份; 音频回调/设置窗口/配置读写共用)
+struct AudioSettings {
+    std::atomic<bool> bitrateAuto{true};     // true=在 [bitrateMin,bitrateMax] 内自适应; false=手动固定 manualBitrate
+    std::atomic<int> bitrateMin{0};          // 自适应下限 kbps 语义 0~48 (0 表示不设下限, 实际最低 6k)
+    std::atomic<int> bitrateMax{48};         // 自适应上限 kbps 0~48
+    std::atomic<int> manualBitrate{20000};   // 手动固定码率 bps
+    std::atomic<bool> nack{false};           // NACK 重传(默认关)
+    std::atomic<bool> aec{false};            // 回声消除(默认关)
+    std::atomic<bool> highpass{false};       // 播放端 80Hz 高通(默认关)
+    std::atomic<bool> jitterAuto{true};      // 抖动缓冲自动(默认是): 在 [jitterMin,jitterMax] 内按实测抖动自适应
+    std::atomic<int> jitterMin{JITTER_MIN_MS};  // 自动抖动下限 ms (20~200)
+    std::atomic<int> jitterMax{JITTER_MAX_MS};  // 自动抖动上限 ms (20~200)
+    std::atomic<int> jitterMs{60};           // 手动固定抖动缓冲 ms (20~200)
+    std::atomic<bool> nsEnabled{false};      // 降噪(默认关)
+    std::atomic<int> nsStrength{50};         // 降噪强度 0~100
+    std::atomic<double> vadThreshold{0.5};   // VAD 灵敏度 0~1 (默认 0.5 对应原峰值 100)
+    std::atomic<int> vadHangoverMs{200};     // VAD 尾音 ms
+    std::atomic<bool> agcEnabled{false};     // AGC(默认关)
+    std::atomic<int> agcTargetRms{4000};     // AGC 目标 RMS
+    std::atomic<int> fecLoss{15};            // FEC 期望丢包率 %
+};
+static AudioSettings g_audio;
+
+struct ConfigData { std::wstring server, nickname, room, password, room_password, owner_token, owner_room;
+                    int mic_device = 0, speaker_device = 0;
+                    std::wstring mic_device_name, speaker_device_name; // 设备热插拔后按名字重新定位(索引会随增删错位)
+                    bool close_to_tray = true; };                      // 点关闭按钮: true=最小化到托盘后台, false=退出
 static std::wstring normalize_server(const std::wstring& s) {
     std::wstring t = wtrim(s);
     // 首次启动不预填服务器: 空地址必须由用户手动输入, 不再回落到默认域名
@@ -451,10 +519,15 @@ static std::wstring normalize_server(const std::wstring& s) {
     // 不再做旧域名→新域名迁移, 否则"记忆上一次输入"会被悄悄改写。
     return t;
 }
-static ConfigData load_config() {
+// apply_audio=true: 同时把配置里的通话质量设置装载到 g_audio(启动/测试时);
+// false: 只读基础字段, 不覆盖内存里的 g_audio(保存设置时用).
+static ConfigData load_config(bool apply_audio = true) {
     // 无本地配置(首次启动): 服务器/昵称/口令全部留空由用户输入, 房间允许默认大厅
     ConfigData c; c.server = L""; c.room = L"大厅";
-    HANDLE f = CreateFileW(config_path().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    migrate_legacy_config();
+    std::wstring cpath = config_path();
+    if (GetFileAttributesW(cpath.c_str()) == INVALID_FILE_ATTRIBUTES) cpath = legacy_config_path();
+    HANDLE f = CreateFileW(cpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return c;
     DWORD sz = GetFileSize(f, nullptr); if (sz == INVALID_FILE_SIZE || sz > 1024 * 1024) { CloseHandle(f); return c; }
     std::string data(sz, '\0');
@@ -470,25 +543,96 @@ static ConfigData load_config() {
     if (json_get_string(data, "owner_room", v)) c.owner_room = widen(v);
     { long long d = 0; if (json_get_int(data, "mic_device", d) && d >= 0 && d < 1000) c.mic_device = (int)d; }
     { long long d = 0; if (json_get_int(data, "speaker_device", d) && d >= 0 && d < 1000) c.speaker_device = (int)d; }
+    if (json_get_string(data, "mic_device_name", v)) c.mic_device_name = widen(v);
+    if (json_get_string(data, "speaker_device_name", v)) c.speaker_device_name = widen(v);
+    { long long d = 1; if (json_get_int(data, "close_to_tray", d)) c.close_to_tray = (d != 0); }
+    if (apply_audio) {
+        long long d = 0; double dv = 0;
+        if (json_get_int(data, "bitrate_auto", d)) g_audio.bitrateAuto.store(d != 0);
+        if (json_get_int(data, "bitrate_min", d)) g_audio.bitrateMin.store((int)std::max(0LL, std::min(48LL, d)));
+        if (json_get_int(data, "bitrate_max", d)) g_audio.bitrateMax.store((int)std::max(0LL, std::min(48LL, d)));
+        if (json_get_int(data, "bitrate_bps", d)) g_audio.manualBitrate.store((int)std::max(0LL, std::min(48000LL, d)));
+        if (json_get_int(data, "nack", d)) g_audio.nack.store(d != 0);
+        if (json_get_int(data, "aec", d)) g_audio.aec.store(d != 0);
+        if (json_get_int(data, "highpass", d)) g_audio.highpass.store(d != 0);
+        if (json_get_int(data, "fec_loss", d)) g_audio.fecLoss.store((int)std::max(0LL, std::min(40LL, d)));
+        if (json_get_int(data, "jitter_auto", d)) g_audio.jitterAuto.store(d != 0);
+        if (json_get_int(data, "jitter_min", d)) g_audio.jitterMin.store((int)std::max((long long)JITTER_LO_LIMIT, std::min((long long)JITTER_HI_LIMIT, d)));
+        if (json_get_int(data, "jitter_max", d)) g_audio.jitterMax.store((int)std::max((long long)JITTER_LO_LIMIT, std::min((long long)JITTER_HI_LIMIT, d)));
+        if (json_get_int(data, "jitter_ms", d)) g_audio.jitterMs.store((int)std::max(20LL, std::min(200LL, d)));
+        if (g_audio.jitterMax.load() < g_audio.jitterMin.load()) {
+            int t = g_audio.jitterMin.load();
+            g_audio.jitterMin.store(g_audio.jitterMax.load());
+            g_audio.jitterMax.store(t);
+        }
+        if (json_get_int(data, "ns_enabled", d)) g_audio.nsEnabled.store(d != 0);
+        if (json_get_int(data, "ns_strength", d)) g_audio.nsStrength.store((int)std::max(0LL, std::min(100LL, d)));
+        if (json_get_number(data, "vad_threshold", dv)) g_audio.vadThreshold.store(std::max(0.0, std::min(1.0, dv)));
+        if (json_get_int(data, "vad_hangover_ms", d)) g_audio.vadHangoverMs.store((int)std::max(0LL, std::min(1000LL, d)));
+        if (json_get_int(data, "agc_enabled", d)) g_audio.agcEnabled.store(d != 0);
+        if (json_get_number(data, "agc_target_rms", dv)) g_audio.agcTargetRms.store((int)std::max(500.0, std::min(20000.0, dv)));
+        if (g_audio.bitrateMax.load() < g_audio.bitrateMin.load()) {
+            int mx = g_audio.bitrateMin.load();
+            g_audio.bitrateMin.store(g_audio.bitrateMax.load());
+            g_audio.bitrateMax.store(mx);
+        }
+    }
     if (c.owner_room != c.room) c.owner_token.clear();
     return c;
 }
-static void save_config(const std::wstring& server, const std::wstring& nick, const std::wstring& room, const std::wstring& pwd,
-                        const std::wstring& roomPwd = L"", const std::wstring& ownerToken = L"", const std::wstring& ownerRoom = L"",
-                        int micDev = 0, int spkDev = 0) {
-    std::string out = "{\"server\": "; out += json_quote(narrow(server));
-    out += ", \"nickname\": "; out += json_quote(narrow(nick));
-    out += ", \"room\": "; out += json_quote(narrow(room));
-    out += ", \"password\": "; out += json_quote(narrow(pwd));
-    out += ", \"room_password\": "; out += json_quote(narrow(roomPwd));
-    out += ", \"owner_token\": "; out += json_quote(narrow(ownerToken));
-    out += ", \"owner_room\": "; out += json_quote(narrow(ownerRoom));
-    out += ", \"mic_device\": "; out += std::to_string(micDev);
-    out += ", \"speaker_device\": "; out += std::to_string(spkDev);
+static void write_config(const ConfigData& c) {
+    std::string out = "{\"server\": "; out += json_quote(narrow(c.server));
+    out += ", \"nickname\": "; out += json_quote(narrow(c.nickname));
+    out += ", \"room\": "; out += json_quote(narrow(c.room));
+    out += ", \"password\": "; out += json_quote(narrow(c.password));
+    out += ", \"room_password\": "; out += json_quote(narrow(c.room_password));
+    out += ", \"owner_token\": "; out += json_quote(narrow(c.owner_token));
+    out += ", \"owner_room\": "; out += json_quote(narrow(c.owner_room));
+    out += ", \"mic_device\": "; out += std::to_string(c.mic_device);
+    out += ", \"speaker_device\": "; out += std::to_string(c.speaker_device);
+    out += ", \"mic_device_name\": "; out += json_quote(narrow(c.mic_device_name));
+    out += ", \"speaker_device_name\": "; out += json_quote(narrow(c.speaker_device_name));
+    out += ", \"close_to_tray\": "; out += (c.close_to_tray ? "1" : "0");
+    out += ", \"bitrate_auto\": "; out += (g_audio.bitrateAuto.load() ? "1" : "0");
+    out += ", \"bitrate_min\": "; out += std::to_string(g_audio.bitrateMin.load());
+    out += ", \"bitrate_max\": "; out += std::to_string(g_audio.bitrateMax.load());
+    out += ", \"bitrate_bps\": "; out += std::to_string(g_audio.manualBitrate.load());
+    out += ", \"nack\": "; out += (g_audio.nack.load() ? "1" : "0");
+    out += ", \"aec\": "; out += (g_audio.aec.load() ? "1" : "0");
+    out += ", \"highpass\": "; out += (g_audio.highpass.load() ? "1" : "0");
+    out += ", \"fec_loss\": "; out += std::to_string(g_audio.fecLoss.load());
+    out += ", \"jitter_auto\": "; out += (g_audio.jitterAuto.load() ? "1" : "0");
+    out += ", \"jitter_min\": "; out += std::to_string(g_audio.jitterMin.load());
+    out += ", \"jitter_max\": "; out += std::to_string(g_audio.jitterMax.load());
+    out += ", \"jitter_ms\": "; out += std::to_string(g_audio.jitterMs.load());
+    out += ", \"ns_enabled\": "; out += (g_audio.nsEnabled.load() ? "1" : "0");
+    out += ", \"ns_strength\": "; out += std::to_string(g_audio.nsStrength.load());
+    { char b[32]; snprintf(b, sizeof(b), "%.3f", g_audio.vadThreshold.load()); out += ", \"vad_threshold\": "; out += b; }
+    out += ", \"vad_hangover_ms\": "; out += std::to_string(g_audio.vadHangoverMs.load());
+    out += ", \"agc_enabled\": "; out += (g_audio.agcEnabled.load() ? "1" : "0");
+    out += ", \"agc_target_rms\": "; out += std::to_string(g_audio.agcTargetRms.load());
     out += "}";
+    ensure_config_dir();
     HANDLE f = CreateFileW(config_path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD wr = 0; WriteFile(f, out.data(), (DWORD)out.size(), &wr, nullptr); CloseHandle(f);
+}
+static void save_config(const std::wstring& server, const std::wstring& nick, const std::wstring& room, const std::wstring& pwd,
+                        const std::wstring& roomPwd = L"", const std::wstring& ownerToken = L"", const std::wstring& ownerRoom = L"",
+                        int micDev = 0, int spkDev = 0, const std::wstring& micDevName = L"", const std::wstring& spkDevName = L"",
+                        bool closeToTray = true) {
+    ConfigData c;
+    c.server = server; c.nickname = nick; c.room = room; c.password = pwd;
+    c.room_password = roomPwd; c.owner_token = ownerToken; c.owner_room = ownerRoom;
+    c.mic_device = micDev; c.speaker_device = spkDev;
+    c.mic_device_name = micDevName; c.speaker_device_name = spkDevName;
+    c.close_to_tray = closeToTray;
+    write_config(c);
+}
+// 只更新通话质量设置: 保留基础配置字段, 音频设置从内存 g_audio 写回
+static void save_audio_prefs() {
+    ConfigData c = load_config(false);
+    write_config(c);
 }
 static std::wstring sanitize_room(const std::wstring& room) {
     std::wstring src = wtrim(room);
@@ -808,11 +952,34 @@ enum CtrlId {
     IDC_CHAT_EXPORT, IDC_CHAT_CHECK, IDC_LBL_STATUS2, IDC_LBL_UPDATE2,
     IDC_VOL_PANEL, IDC_CHAT_VOLUME, IDC_VOL_RESET, IDC_CHAT_EXITROOM,
     IDC_EDIT_ROOMPWD, IDC_CHAT_ROOMPWD, IDC_LBL_ROOMHINT, IDC_CHAT_KICK,
-    IDC_CHAT_MIC, IDC_CHAT_SPK
+    IDC_CHAT_MIC, IDC_CHAT_SPK,
+    IDC_BTN_SETTINGS, IDC_BITRATE_SLIDER, IDC_BITRATE_EDIT, IDC_BITRATE_AUTO,
+    IDC_BR_MIN_EDIT, IDC_BR_MAX_EDIT,
+    IDC_OPT_NACK, IDC_OPT_AEC, IDC_OPT_HIGHPASS,
+    IDC_FEC_SLIDER, IDC_FEC_EDIT,
+    IDC_OPT_JITTER_AUTO, IDC_JITTER_SLIDER, IDC_JITTER_EDIT,
+    IDC_OPT_NS, IDC_NS_SLIDER, IDC_NS_EDIT,
+    IDC_VAD_SLIDER, IDC_VAD_EDIT, IDC_VAD_HANG_SLIDER, IDC_VAD_HANG_EDIT,
+    IDC_OPT_AGC, IDC_AGC_SLIDER, IDC_AGC_EDIT, IDC_CUR_BITRATE_LBL,
+    IDC_JIT_MIN_EDIT, IDC_JIT_MAX_EDIT
 };
 static const UINT WM_APP_EVENT = WM_APP + 1;
+static const UINT WM_APP_DEVCHANGE = WM_APP + 3;  // IMMNotificationClient 回调/设备广播 -> UI 侧防抖刷新
+static const UINT WM_APP_BITRATE = WM_APP + 5;    // 自适应码率变化 -> UI 线程刷新设置窗口滑块
+static const UINT WM_APP_ACTIVATE = WM_APP + 7;   // 另一个实例启动: 激活并显示已有主窗口(含托盘隐藏恢复)
+static const wchar_t* SINGLETON_MUTEX = L"Local\\LightChatroomNative_SingleInstance";
+static const UINT WM_TRAYICON = WM_APP + 4;       // 托盘图标回调消息
 static const UINT_PTR TIMER_SILENT_UPDATE = 1;
 static const UINT_PTR TIMER_TRIM_WS = 2;      // 启动/退出房间/退出语音后回收工作集与空闲堆页
+static const UINT_PTR TIMER_DEV_REFRESH = 3;  // 设备变化防抖
+static const UINT_PTR TIMER_STATUS_HINT = 4;  // 底部状态栏临时提示自动恢复
+static const int STATUS_HINT_MS = 2600;
+static const UINT IDM_TRAY_RESTORE = 40001;
+static const UINT IDM_TRAY_CLOSE_TO_TRAY = 40002;
+static const UINT IDM_TRAY_EXIT = 40003;
+static const int DEV_OPEN_TIMEOUT_MS = 2000;  // 单个音频设备打开超时(驱动无响应时不再卡死界面)
+static const int DEV_OPEN_BUDGET_MS = 3000;   // 一次加入/切换流程的总等待预算(超时后回退系统默认)
+static const MMRESULT MM_ERR_OPEN_TIMEOUT = 0x0000FFFE; // 自定义: 设备打开超时(非 WinMM 错误码)
 // 把不再活跃的工作集页归还系统(任务管理器"内存"显示下降), 不改变 committed 堆数据;
 // 仅空闲阶段调用, 不在采集/播放语音期间调用, 避免音频线程缺页。
 static void trim_process_memory() {
@@ -826,6 +993,358 @@ static const int VOL_TOP_Y = 58;      // 第一行滑块的起始 y(设计坐标
 static const int VOL_ROW_H = 36;      // 每行高度
 static const int VOL_BOTTOM_H = 48;   // 底部按钮区高度
 
+// ---------------- 本地皮肤 (仅本机 %APPDATA%\LightChatroom\skins) ----------------
+// 皮肤文件不联网、不进更新包: 启动时读取 skins\active.txt 指定皮肤; 缺失/无效则静默回退默认界面。
+static HWND g_skin_chat_edit = nullptr;   // 消息只读 EDIT: 单独用聊天区配色
+
+struct SkinPalette {
+    COLORREF bg = 0, panel = 0, text = 0, textMuted = 0, accent = 0, accentText = 0, accentPress = 0;
+    COLORREF btnBg = 0, btnText = 0, btnPress = 0, inputBg = 0, inputText = 0, border = 0;
+    COLORREF chatBg = 0, chatText = 0, danger = 0;
+    HBRUSH brBg = nullptr, brInput = nullptr, brChat = nullptr, brList = nullptr;
+};
+struct SkinState {
+    bool enabled = false;
+    bool dark = false;
+    SkinPalette pal;
+    std::wstring skinDir;
+    std::wstring fontFamily = L"Microsoft YaHei UI";
+    int fontPt = 10;
+    int radius = 10;
+    HBITMAP wallBmp = nullptr;
+    int wallW = 0, wallH = 0;
+    bool gdipReady = false;
+    ULONG_PTR gdipTok = 0;
+};
+static SkinState g_skin;
+static std::unordered_set<HWND> g_skin_hover;
+
+static int skin_hex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static COLORREF skin_parse_color(const std::string& v, COLORREF def) {
+    std::string s = v;
+    if (!s.empty() && s[0] == '#') s.erase(0, 1);
+    if (s.size() == 8) s = s.substr(2);   // AARRGGBB: 忽略 alpha
+    if (s.size() != 6) return def;
+    unsigned val = 0;
+    for (char c : s) { int h = skin_hex(c); if (h < 0) return def; val = (val << 4) | (unsigned)h; }
+    return RGB((val >> 16) & 0xFF, (val >> 8) & 0xFF, val & 0xFF);
+}
+static SkinPalette skin_default_palette(bool dark) {
+    SkinPalette p;
+    if (!dark) {
+        p.bg = RGB(0xEE, 0xF1, 0xF7); p.panel = RGB(0xF7, 0xF9, 0xFE);
+        p.text = RGB(0x1C, 0x1C, 0x1E); p.textMuted = RGB(0x5B, 0x5B, 0x60);
+        p.accent = RGB(0x00, 0x71, 0xE3); p.accentText = RGB(0xFF, 0xFF, 0xFF); p.accentPress = RGB(0x00, 0x62, 0xCC);
+        p.btnBg = RGB(0xFF, 0xFF, 0xFF); p.btnText = RGB(0x00, 0x52, 0xAD); p.btnPress = RGB(0xE4, 0xE9, 0xF3);
+        p.inputBg = RGB(0xFF, 0xFF, 0xFF); p.inputText = RGB(0x1C, 0x1C, 0x1E); p.border = RGB(0xC9, 0xCF, 0xDB);
+        p.chatBg = RGB(0xF7, 0xF9, 0xFE); p.chatText = RGB(0x1C, 0x1C, 0x1E); p.danger = RGB(0xB0, 0x00, 0x0D);
+    } else {
+        p.bg = RGB(0x0B, 0x0E, 0x16); p.panel = RGB(0x17, 0x17, 0x1D);
+        p.text = RGB(0xF5, 0xF5, 0xF7); p.textMuted = RGB(0xA8, 0xA8, 0xB2);
+        p.accent = RGB(0x0B, 0x6B, 0xE0); p.accentText = RGB(0xFF, 0xFF, 0xFF); p.accentPress = RGB(0x09, 0x5C, 0xC4);
+        p.btnBg = RGB(0x24, 0x24, 0x2C); p.btnText = RGB(0x8C, 0xC9, 0xFF); p.btnPress = RGB(0x34, 0x34, 0x40);
+        p.inputBg = RGB(0x1B, 0x1B, 0x22); p.inputText = RGB(0xF5, 0xF5, 0xF7); p.border = RGB(0x3A, 0x3A, 0x44);
+        p.chatBg = RGB(0x14, 0x14, 0x1A); p.chatText = RGB(0xF5, 0xF5, 0xF7); p.danger = RGB(0xFF, 0x9A, 0x8E);
+    }
+    return p;
+}
+static void skin_apply_palette_fields(const std::string& obj, SkinPalette& p) {
+    struct K { const char* key; COLORREF* dst; };
+    K ks[] = {
+        {"bg", &p.bg}, {"panel", &p.panel}, {"text", &p.text}, {"text_muted", &p.textMuted},
+        {"accent", &p.accent}, {"accent_text", &p.accentText}, {"accent_press", &p.accentPress},
+        {"btn_bg", &p.btnBg}, {"btn_text", &p.btnText}, {"btn_press", &p.btnPress},
+        {"input_bg", &p.inputBg}, {"input_text", &p.inputText}, {"border", &p.border},
+        {"chat_bg", &p.chatBg}, {"chat_text", &p.chatText}, {"danger", &p.danger},
+    };
+    std::string v;
+    for (auto& k : ks) if (json_get_string(obj, k.key, v)) *k.dst = skin_parse_color(v, *k.dst);
+}
+static bool skin_read_file(const std::wstring& path, std::string& out, size_t maxBytes) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 0 || (unsigned long long)sz.QuadPart > maxBytes) { CloseHandle(f); return false; }
+    out.resize((size_t)sz.QuadPart);
+    DWORD rd = 0;
+    BOOL ok = out.empty() ? TRUE : ReadFile(f, out.data(), (DWORD)out.size(), &rd, nullptr);
+    CloseHandle(f);
+    if (!ok) return false;
+    out.resize(rd);
+    if (out.size() >= 3 && (unsigned char)out[0] == 0xEF && (unsigned char)out[1] == 0xBB && (unsigned char)out[2] == 0xBF) out.erase(0, 3);
+    return true;
+}
+static std::wstring skin_root_dir() {
+    wchar_t buf[1024];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
+    if (!n || n >= sizeof(buf) / sizeof(buf[0])) return L"";
+    std::wstring s(buf, n);
+    while (!s.empty() && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+    if (s.empty()) return L"";
+    return s + L"\\LightChatroom\\skins";
+}
+static bool skin_json_obj(const std::string& doc, const char* key, std::string& out) {
+    size_t vs, ve;
+    if (!json_find_field(doc, key, vs, ve)) return false;
+    if (vs >= ve || doc[vs] != '{') return false;
+    out = doc.substr(vs, ve - vs);
+    return true;
+}
+static void skin_load_wallpaper(const std::wstring& path) {
+    if (!g_skin.gdipReady) {
+        Gdiplus::GdiplusStartupInput si;
+        if (Gdiplus::GdiplusStartup(&g_skin.gdipTok, &si, nullptr) == Gdiplus::Ok) g_skin.gdipReady = true;
+    }
+    if (g_skin.gdipReady) {
+        Gdiplus::Bitmap* bmp = Gdiplus::Bitmap::FromFile(path.c_str());
+        if (bmp && bmp->GetLastStatus() == Gdiplus::Ok) {
+            HBITMAP hb = nullptr;
+            if (bmp->GetHBITMAP(Gdiplus::Color(0, 0, 0), &hb) == Gdiplus::Ok && hb) {
+                g_skin.wallBmp = hb;
+                g_skin.wallW = (int)bmp->GetWidth();
+                g_skin.wallH = (int)bmp->GetHeight();
+            }
+        }
+        delete bmp;
+        if (g_skin.wallBmp) return;
+    }
+    HBITMAP hb = (HBITMAP)LoadImageW(nullptr, path.c_str(), IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+    if (hb) {
+        BITMAP bm{};
+        GetObjectW(hb, sizeof(bm), &bm);
+        g_skin.wallBmp = hb;
+        g_skin.wallW = bm.bmWidth;
+        g_skin.wallH = bm.bmHeight;
+    }
+}
+static void skin_unload() {
+    if (g_skin.wallBmp) { DeleteObject(g_skin.wallBmp); g_skin.wallBmp = nullptr; }
+    if (g_skin.pal.brBg) DeleteObject(g_skin.pal.brBg);
+    if (g_skin.pal.brInput) DeleteObject(g_skin.pal.brInput);
+    if (g_skin.pal.brChat) DeleteObject(g_skin.pal.brChat);
+    if (g_skin.pal.brList) DeleteObject(g_skin.pal.brList);
+    if (g_skin.gdipReady) { Gdiplus::GdiplusShutdown(g_skin.gdipTok); g_skin.gdipReady = false; }
+    g_skin = SkinState();
+    g_skin_hover.clear();
+    g_skin_chat_edit = nullptr;
+}
+static bool skin_load() {
+    skin_unload();
+    std::wstring root = skin_root_dir();
+    if (root.empty()) return false;
+    std::string act;
+    if (!skin_read_file(root + L"\\active.txt", act, 4096)) return false;
+    // active.txt: 第一行 "皮肤名" 或 "皮肤名:主题", 第二行可选主题(light/dark)
+    std::string name, theme;
+    {
+        std::vector<std::string> lines;
+        size_t pos = 0;
+        while (pos <= act.size()) {
+            size_t e = act.find('\n', pos);
+            if (e == std::string::npos) e = act.size();
+            std::string line = strim(act.substr(pos, e - pos));
+            if (!line.empty()) lines.push_back(line);
+            if (e == act.size()) break;
+            pos = e + 1;
+        }
+        if (lines.empty()) return false;
+        name = lines[0];
+        size_t c = name.find(':');
+        if (c != std::string::npos) { theme = strim(name.substr(c + 1)); name = strim(name.substr(0, c)); }
+        if (theme.empty() && lines.size() > 1) theme = lines[1];
+    }
+    if (name.empty() || name.find("..") != std::string::npos || name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
+    std::wstring wname = widen(name);
+    std::wstring dir = root + L"\\" + wname;
+    std::string doc;
+    if (!skin_read_file(dir + L"\\skin.json", doc, 256 * 1024) && !skin_read_file(root + L"\\" + wname + L".json", doc, 256 * 1024)) return false;
+    std::string v;
+    if (theme.empty() && json_get_string(doc, "theme", v)) theme = v;
+    if (theme.empty()) theme = "light";
+    std::string tlow = to_lower(theme);
+    bool dark = (tlow == "dark");
+    SkinPalette p = skin_default_palette(dark);
+    std::string obj;
+    if (dark) { if (skin_json_obj(doc, "dark", obj)) skin_apply_palette_fields(obj, p); }
+    else { if (skin_json_obj(doc, "light", obj)) skin_apply_palette_fields(obj, p); }
+    skin_apply_palette_fields(doc, p);   // 顶层直接写颜色字段也生效(覆盖 light/dark)
+    if (json_get_string(doc, "font", v) && !v.empty()) g_skin.fontFamily = widen(v);
+    long long n = 0;
+    if (json_get_int(doc, "font_size", n) && n >= 7 && n <= 24) g_skin.fontPt = (int)n;
+    if (json_get_int(doc, "radius", n) && n >= 0 && n <= 30) g_skin.radius = (int)n;
+    p.brBg = CreateSolidBrush(p.bg);
+    p.brInput = CreateSolidBrush(p.inputBg);
+    p.brChat = CreateSolidBrush(p.chatBg);
+    p.brList = CreateSolidBrush(p.inputBg);
+    g_skin.pal = p;
+    g_skin.dark = dark;
+    g_skin.skinDir = dir;
+    g_skin.enabled = true;
+    std::string wp;
+    if (json_get_string(doc, "wallpaper", wp) && !wp.empty()) {
+        std::wstring wpath = widen(wp);
+        if (wpath.find(L':') == std::wstring::npos && !(wpath.size() && (wpath[0] == L'\\' || wpath[0] == L'/')))
+            wpath = dir + L"\\" + wpath;
+        skin_load_wallpaper(wpath);
+    }
+    return true;
+}
+static void skin_fill_bg(HWND hwnd, HDC hdc) {
+    RECT rc; GetClientRect(hwnd, &rc);
+    FillRect(hdc, &rc, g_skin.pal.brBg);
+    if (g_skin.wallBmp && g_skin.wallW > 0 && g_skin.wallH > 0) {
+        int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+        if (cw <= 0 || ch <= 0) return;
+        HDC mem = CreateCompatibleDC(hdc);
+        HBITMAP old = (HBITMAP)SelectObject(mem, g_skin.wallBmp);
+        double sx = (double)cw / g_skin.wallW, sy = (double)ch / g_skin.wallH;
+        double s = sx > sy ? sx : sy;
+        int w = (int)(g_skin.wallW * s + 0.5), h = (int)(g_skin.wallH * s + 0.5);
+        int x = rc.left + (cw - w) / 2, y = rc.top + (ch - h) / 2;
+        SetStretchBltMode(hdc, HALFTONE);
+        SetBrushOrgEx(hdc, 0, 0, nullptr);
+        StretchBlt(hdc, x, y, w, h, mem, 0, 0, g_skin.wallW, g_skin.wallH, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+    }
+}
+static bool skin_ctlcolor(HWND ctl, UINT msg, WPARAM w, LRESULT& res) {
+    if (!g_skin.enabled) return false;
+    HDC hdc = (HDC)w;
+    switch (msg) {
+        case WM_CTLCOLORSTATIC:
+            if (ctl == g_skin_chat_edit) {
+                SetTextColor(hdc, g_skin.pal.chatText);
+                SetBkColor(hdc, g_skin.pal.chatBg);
+                res = (LRESULT)g_skin.pal.brChat;
+                return true;
+            }
+            SetTextColor(hdc, g_skin.pal.text);
+            SetBkColor(hdc, g_skin.pal.bg);
+            res = (LRESULT)g_skin.pal.brBg;
+            return true;
+        case WM_CTLCOLOREDIT:
+            SetTextColor(hdc, g_skin.pal.inputText);
+            SetBkColor(hdc, g_skin.pal.inputBg);
+            res = (LRESULT)g_skin.pal.brInput;
+            return true;
+        case WM_CTLCOLORLISTBOX:
+            SetTextColor(hdc, g_skin.pal.text);
+            SetBkColor(hdc, g_skin.pal.inputBg);
+            res = (LRESULT)g_skin.pal.brList;
+            return true;
+        case WM_CTLCOLORBTN:
+            SetTextColor(hdc, g_skin.pal.text);
+            SetBkColor(hdc, g_skin.pal.bg);
+            res = (LRESULT)g_skin.pal.brBg;
+            return true;
+    }
+    return false;
+}
+static bool skin_draw_button(const DRAWITEMSTRUCT* dis) {
+    if (!g_skin.enabled || !dis || dis->CtlType != ODT_BUTTON) return false;
+    HDC dc = dis->hDC;
+    RECT rc = dis->rcItem;
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return true;
+    bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    bool focused = (dis->itemState & ODS_FOCUS) != 0;
+    bool hover = g_skin_hover.count(dis->hwndItem) > 0;
+    std::wstring text = get_window_text(dis->hwndItem);
+    bool primary = (dis->CtlID == IDC_BTN_JOIN || dis->CtlID == IDC_CHAT_SEND || dis->CtlID == IDC_CHAT_VOICE_JOIN ||
+                    (dis->CtlID == IDOK && text != L"移出"));
+    bool danger = (dis->CtlID == IDC_CHAT_LEAVE || text == L"移出");
+    COLORREF fill, fg, border;
+    if (primary) {
+        fill = (pressed || (hover && !disabled)) ? g_skin.pal.accentPress : g_skin.pal.accent;
+        fg = g_skin.pal.accentText;
+        border = fill;
+    } else {
+        fill = (pressed || (hover && !disabled)) ? g_skin.pal.btnPress : g_skin.pal.btnBg;
+        fg = danger ? g_skin.pal.danger : g_skin.pal.btnText;
+        border = focused ? g_skin.pal.accent : g_skin.pal.border;
+    }
+    if (disabled) fg = g_skin.pal.textMuted;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
+    HBITMAP oldb = (HBITMAP)SelectObject(mem, bmp);
+    HBRUSH bgs = CreateSolidBrush(g_skin.pal.bg);
+    RECT all = {0, 0, w, h};
+    FillRect(mem, &all, bgs);
+    DeleteObject(bgs);
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ ob = SelectObject(mem, br), op = SelectObject(mem, pen);
+    int rad = g_skin.radius;
+    RoundRect(mem, 0, 0, w, h, rad * 2, rad * 2);
+    SelectObject(mem, ob);
+    SelectObject(mem, op);
+    DeleteObject(br);
+    DeleteObject(pen);
+    HFONT fnt = (HFONT)SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0);
+    HFONT oldf = nullptr;
+    if (fnt) oldf = (HFONT)SelectObject(mem, fnt);
+    SetBkMode(mem, TRANSPARENT);
+    SetTextColor(mem, fg);
+    RECT tr = {0, 0, w, h};
+    DrawTextW(mem, text.c_str(), -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (oldf) SelectObject(mem, oldf);
+    BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, oldb);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    return true;
+}
+static DWORD skin_btn_style(DWORD st) {
+    if (!g_skin.enabled) return st;
+    return (st & ~0x0FUL) | BS_OWNERDRAW;
+}
+static LRESULT CALLBACK skin_btn_subproc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    switch (msg) {
+        case WM_MOUSEMOVE:
+            if (!g_skin_hover.count(h)) {
+                g_skin_hover.insert(h);
+                InvalidateRect(h, nullptr, FALSE);
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+                TrackMouseEvent(&tme);
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (g_skin_hover.erase(h)) InvalidateRect(h, nullptr, FALSE);
+            break;
+        case WM_ERASEBKGND:
+            return 1;   // 交给 WM_DRAWITEM 整块绘制, 避免闪烁
+        case WM_NCDESTROY:
+            g_skin_hover.erase(h);
+            RemoveWindowSubclass(h, skin_btn_subproc, id);
+            break;
+    }
+    return DefSubclassProc(h, msg, w, l);
+}
+static void skin_track_button(HWND h) {
+    if (h && g_skin.enabled) SetWindowSubclass(h, skin_btn_subproc, 1, 0);
+}
+
+static void skin_dark_titlebar(HWND hwnd) {
+    if (!g_skin.enabled || !g_skin.dark || !hwnd) return;
+    static int (WINAPI* pSetAttr)(HWND, DWORD, LPCVOID, DWORD) = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        HMODULE dm = LoadLibraryW(L"dwmapi.dll");
+        if (dm) pSetAttr = (int (WINAPI*)(HWND, DWORD, LPCVOID, DWORD))GetProcAddress(dm, "DwmSetWindowAttribute");
+    }
+    if (!pSetAttr) return;
+    BOOL one = TRUE;
+    if (pSetAttr(hwnd, 20, &one, sizeof(one)) != 0) pSetAttr(hwnd, 19, &one, sizeof(one));
+}
+
 struct VMember { int id = 0; std::wstring name; };
 struct SpeakerRing {
     // 每说话人一个按时间有界的抖动缓冲; 所有操作都在 ClientApp::audioMu 保护下进行。
@@ -836,10 +1355,22 @@ struct SpeakerRing {
     bool started = false;              // 是否已攒够目标水位并开始播放
 
     int target_samples() const {
-        double ms = JITTER_MIN_MS + jitter * 1000.0 * 2.0;
-        if (ms < JITTER_MIN_MS) ms = JITTER_MIN_MS;
-        if (ms > JITTER_MAX_MS) ms = JITTER_MAX_MS;
-        return (int)(ms * SR / 1000.0);   // 40~80ms -> 1920~3840 采样 @48kHz
+        double ms;
+        if (g_audio.jitterAuto.load()) {
+            // 自动: 与码率一致, 在用户设定上下限内按实测抖动连续调节
+            double lo = (double)g_audio.jitterMin.load(), hi = (double)g_audio.jitterMax.load();
+            if (lo < JITTER_LO_LIMIT) lo = JITTER_LO_LIMIT;
+            if (hi > JITTER_HI_LIMIT) hi = JITTER_HI_LIMIT;
+            if (lo > hi) { double t = lo; lo = hi; hi = t; }
+            ms = lo + jitter * 1000.0 * 2.0;
+            if (ms < lo) ms = lo;
+            if (ms > hi) ms = hi;
+        } else {
+            ms = (double)g_audio.jitterMs.load();   // 手动抖动缓冲 20~200ms
+            if (ms < 20.0) ms = 20.0;
+            if (ms > 200.0) ms = 200.0;
+        }
+        return (int)(ms * SR / 1000.0);
     }
     void reset() { buf.clear(); last_seq = -1; last_arrival_ms = 0; jitter = 0.0; started = false; }
     bool empty() const { return buf.empty(); }
@@ -896,8 +1427,20 @@ struct SpeakerRing {
     }
 };
 
+// NACK 重传: 按说话人缓存乱序到达的 Opus 包, 在 NACK_HOLD_MS 内按序号重排解码; 超时缺口用 PLC 补帧.
+struct NackStream {
+    bool hasExpected = false;
+    uint16_t expected = 0;
+    std::map<uint16_t, std::vector<uint8_t>> frames;   // seq -> opus packet
+    std::map<uint16_t, long long> lastReq;            // seq -> 上次请求时刻(ms)
+    long long waitSince = 0;                          // 当前缺口等待起点(ms)
+    void reset() { hasExpected = false; expected = 0; frames.clear(); lastReq.clear(); waitSince = 0; }
+};
+static const long long NACK_HOLD_MS = 80;             // 等重传的最长时间(约一个往返)
+static const int NACK_MAX_GAP = 8;                    // 仅对 8 帧以内的缺口请求重传
+
 struct UiEvent {
-    enum Type { STATUS, APPEND, SHOW_CHAT, LOAD_HISTORY, VOICE_LIST, PWD_CLEAR, ERROR_MSG, DISCONNECTED, UPDATE_VAR, UPDATE_CHECKED, UPDATE_PROGRESS, UPDATE_DONE, NOTICE, OWNER_UI, CREATE_PWD, KICKED };
+    enum Type { STATUS, APPEND, SHOW_CHAT, LOAD_HISTORY, VOICE_LIST, PWD_CLEAR, ERROR_MSG, DISCONNECTED, UPDATE_VAR, UPDATE_CHECKED, UPDATE_PROGRESS, UPDATE_DONE, NOTICE, OWNER_UI, CREATE_PWD, KICKED, SAVE_CFG };
     Type type;
     std::wstring s, s2;
     std::vector<VMember> members;
@@ -911,7 +1454,7 @@ public:
     HINSTANCE hInst = nullptr;
     HWND hwnd = nullptr;
     int dpi = 96;
-    HFONT hFont = nullptr, hFontTitle = nullptr;
+    HFONT hFont = nullptr, hFontTitle = nullptr, hFontSmall = nullptr;
 
     // login controls
     HWND hServer = nullptr, hNick = nullptr, hRoom = nullptr, hPwd = nullptr, hRoomPwd = nullptr;
@@ -925,7 +1468,16 @@ public:
     HWND hMicCombo = nullptr, hSpkCombo = nullptr;   // 语音输入/输出设备选择(1.7.2 恢复)
     int micDevIndex = 0, spkDevIndex = 0;            // 0=系统默认, k>=1 -> wave 设备 ID k-1
     std::vector<std::wstring> micDevNames, spkDevNames;
+    std::wstring micDevName, spkDevName;             // 所选设备名: 热插拔重排后按名字重新定位(1.7.3)
+    bool micDevGone = false, spkDevGone = false;     // 刷新时发现所选设备已不在(被拔出)
     bool deviceUiUpdating = false;                   // 刷新下拉时抑制 CBN_SELCHANGE 重入
+    bool closeToTray = true;                         // 点×最小化到托盘后台运行(默认), false=直接退出
+    bool exiting = false;                            // 真正退出流程(托盘退出/关闭=退出/系统关机)
+    bool trayAdded = false;
+    NOTIFYICONDATAW nid{};                           // 托盘图标(Shell_NotifyIcon, 无额外窗口)
+    struct DevNotify;
+    IMMDeviceEnumerator* devEnum = nullptr;          // 设备增删监听(IMMNotificationClient)
+    DevNotify* devNotify = nullptr;
     HWND hMessages = nullptr, hInput = nullptr, hSend = nullptr, hExport = nullptr, hCheck2 = nullptr;
     HWND hStatus2 = nullptr, hUpd2 = nullptr;
     std::vector<HWND> loginCtrls, chatCtrls;
@@ -937,6 +1489,8 @@ public:
 
     std::deque<std::wstring> msgLines;
     std::wstring statusText;
+    std::wstring statusRestore;         // 状态栏临时提示前的原状态(1.7.4)
+    bool statusHintActive = false;
     std::wstring updateText;
 
     // config/state snapshots
@@ -959,6 +1513,7 @@ public:
     std::atomic<bool> wantConnected{false};
     std::atomic<bool> useBinary{false};
     std::atomic<bool> useOpus{false};  // 服务端 welcome 确认支持 Opus 后才发语音
+    std::atomic<bool> serverNack{false};  // 服务端 welcome 确认支持 NACK 重传
     std::atomic<uint16_t> txSeq{0};
     struct OutMsg { bool binary = false; std::string data; };
     std::mutex sendMu;
@@ -995,6 +1550,19 @@ public:
     OpusEncoder* opusEnc = nullptr;  // 仅 waveInProc(持 audioMu)使用
     std::unordered_map<int, OpusDecoder*> opusDecs;  // 每说话人一个, audioMu 保护
     std::unordered_map<int, float> speakerGain;
+    // 四档自适应码率(1.7.3 起, 1.7.5 增 16k): 按接收方向丢包率在 48k/32k/24k/16k 间调整, 以下由 audioMu 保护
+    voiceq::BitrateController brCtl;
+    int rxWindowLost = 0, rxWindowRecv = 0;
+    long long qualityWindowStartMs = 0;
+    // 通话质量 DSP(全部在 audioMu 保护下使用)
+    voicedsp::NoiseSuppressor nsProc;
+    voicedsp::Agc agcProc;
+    voicedsp::EchoSuppressor echoProc;
+    voicedsp::Biquad hpOut;
+    long long vadHoldUntilMs = 0;
+    bool vadActive = false;
+    std::unordered_map<int, NackStream> nackStreams;   // fromId -> 重传重排缓冲
+    std::unordered_map<int, int> rxLastStatsSeq;       // fromId -> 上次统计序号(NACK 时独立于播放缓冲)
 
     // update
     std::atomic<bool> checking{false};       // 正在获取版本清单
@@ -1009,25 +1577,36 @@ public:
     int sc(int v) const { return MulDiv(v, dpi, 96); }
 
     ~ClientApp() {
-        if (hwnd) { KillTimer(hwnd, TIMER_SILENT_UPDATE); KillTimer(hwnd, TIMER_TRIM_WS); }
+        if (hwnd) { KillTimer(hwnd, TIMER_SILENT_UPDATE); KillTimer(hwnd, TIMER_TRIM_WS); KillTimer(hwnd, TIMER_DEV_REFRESH); KillTimer(hwnd, TIMER_STATUS_HINT); }
+        remove_tray_icon();
+        stop_dev_notify();
         shutdown_net_audio();
         if (netSession) { WinHttpCloseHandle(netSession); netSession = nullptr; }
         if (hFont) DeleteObject(hFont);
         if (hFontTitle) DeleteObject(hFontTitle);
+        if (hFontSmall) DeleteObject(hFontSmall);
+        skin_unload();
     }
 
     bool create(HINSTANCE hi) {
         hInst = hi; g_self = this;
+        skin_load();                 // 本地皮肤: 仅 %APPDATA%\LightChatroom\skins, 缺失则默认外观
         HDC dc = GetDC(nullptr);
         dpi = GetDeviceCaps(dc, LOGPIXELSX);
         ReleaseDC(nullptr, dc);
-        hFont = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
-        hFontTitle = CreateFontW(-MulDiv(11, dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+        hFont = CreateFontW(-MulDiv(g_skin.fontPt, dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_skin.fontFamily.c_str());
+        hFontTitle = CreateFontW(-MulDiv(g_skin.fontPt + 1, dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_skin.fontFamily.c_str());
+        hFontSmall = CreateFontW(-MulDiv(std::max(8, g_skin.fontPt - 1), dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, g_skin.fontFamily.c_str());
 
         ConfigData c = load_config();
+        brCtl.set_range(g_audio.bitrateMin.load() * 1000, g_audio.bitrateMax.load() * 1000);
+        g_audio.manualBitrate.store(brCtl.clamp_bps(g_audio.manualBitrate.load()));
+        if (g_audio.bitrateAuto.load()) brCtl.reset(); else brCtl.reset_to(g_audio.manualBitrate.load());
         cfgServer = c.server; cfgNick = c.nickname; cfgRoom = c.room; cfgPwd = c.password;
         cfgRoomPwd = c.room_password; cfgOwnerToken = c.owner_token; cfgOwnerRoom = c.owner_room;
         micDevIndex = c.mic_device; spkDevIndex = c.speaker_device;
+        micDevName = c.mic_device_name; spkDevName = c.speaker_device_name;
+        closeToTray = c.close_to_tray;
 
         WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -1043,21 +1622,25 @@ public:
         RegisterClassExW(&vw);
         RECT rc = {0, 0, sc(760), sc(580)};
         AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE, 0);
-        hwnd = CreateWindowExW(0, wc.lpszClassName, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+        hwnd = CreateWindowExW(0, wc.lpszClassName, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | (g_skin.enabled ? WS_CLIPCHILDREN : 0),
             CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hi, this);
         if (!hwnd) return false;
+        skin_dark_titlebar(hwnd);
         // owned 面板窗口: 只创建一次, 关闭时隐藏; 主窗口销毁时系统自动销毁它。
         RECT vr = {0, 0, sc(420), sc(420)};
         AdjustWindowRectEx(&vr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VSCROLL, FALSE, WS_EX_DLGMODALFRAME);
         hVolWnd = CreateWindowExW(WS_EX_DLGMODALFRAME, VOL_WND_CLASS, L"成员音量 · 只影响本机收听",
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VSCROLL,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VSCROLL | (g_skin.enabled ? WS_CLIPCHILDREN : 0),
             CW_USEDEFAULT, CW_USEDEFAULT, vr.right - vr.left, vr.bottom - vr.top,
             hwnd, nullptr, hi, this);
-        if (hVolWnd) build_volume_window();
+        if (hVolWnd) { build_volume_window(); skin_dark_titlebar(hVolWnd); }
         build_ui();
         show_login();
+        ShowWindow(hwnd, SW_SHOW);   // 子控件建好后再显示, 避免外部自动化/用户看到半成品窗口
         SetTimer(hwnd, TIMER_SILENT_UPDATE, 1500, nullptr);
         SetTimer(hwnd, TIMER_TRIM_WS, 1200, nullptr);
+        start_dev_notify();
+        add_tray_icon();
         return true;
     }
 
@@ -1072,7 +1655,8 @@ public:
         return c;
     }
     HWND mk_button(const wchar_t* text, int id, int x, int y, int w, int h, bool chat) {
-        HWND c = mk(L"BUTTON", text, WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, x, y, w, h, id);
+        HWND c = mk(L"BUTTON", text, WS_VISIBLE | WS_TABSTOP | skin_btn_style(BS_PUSHBUTTON), x, y, w, h, id);
+        skin_track_button(c);
         if (chat) chatCtrls.push_back(c); else loginCtrls.push_back(c);
         return c;
     }
@@ -1084,6 +1668,7 @@ public:
     HWND mk_combo(int id, int x, int y, int w, int h, bool chat) {
         HWND c = mk(L"COMBOBOX", L"", WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, x, y, w, h, id, WS_EX_CLIENTEDGE);
         if (c) SendMessageW(c, CB_SETITEMHEIGHT, (WPARAM)-1, (LPARAM)sc(16));
+        if (c && g_skin.enabled && g_skin.dark) SetWindowTheme(c, L"DarkMode_CFD", nullptr);
         if (chat) chatCtrls.push_back(c); else loginCtrls.push_back(c);
         return c;
     }
@@ -1102,7 +1687,8 @@ public:
                  24, 194, 688, 22, false, SS_LEFT, IDC_LBL_ROOMHINT);
         hJoin = mk_button(L"进入聊天室", IDC_BTN_JOIN, 24, 224, 688, 44, false);
         hCheck1 = mk_button(L"检查更新", IDC_BTN_CHECK1, 24, 284, 86, 30, false);
-        hUpd1 = mk_label(L"", 120, 290, 560, 24, false, SS_LEFT, IDC_LBL_UPDATE1);
+        mk_button(L"设置", IDC_BTN_SETTINGS, 590, 284, 112, 30, false);
+        hUpd1 = mk_label(L"", 120, 290, 460, 24, false, SS_LEFT, IDC_LBL_UPDATE1);
         hStatus1 = mk_label(L"未连接", 24, 330, 680, 24, false, SS_LEFT, IDC_LBL_STATUS1);
 
         // ---- chat ----
@@ -1124,12 +1710,14 @@ public:
         hSpkCombo = mk_combo(IDC_CHAT_SPK, 432, 102, 316, 220, true);
         // 音量滑块已移到独立面板, 聊天区不再被动态控件覆盖
         hMessages = mk(L"EDIT", L"", WS_VISIBLE | WS_CHILD | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_TABSTOP, 10, 136, 740, 364, IDC_CHAT_MESSAGES, WS_EX_CLIENTEDGE);
+        g_skin_chat_edit = hMessages;
         if (hMessages) SendMessageW(hMessages, WM_SETFONT, (WPARAM)hFont, TRUE);
         chatCtrls.push_back(hMessages);
-        hInput = mk_edit(IDC_CHAT_INPUT, 10, 510, 556, 30, true);
-        hSend = mk_button(L"发送", IDC_CHAT_SEND, 572, 510, 62, 30, true);
-        hExport = mk_button(L"导出", IDC_CHAT_EXPORT, 640, 510, 56, 30, true);
-        hCheck2 = mk_button(L"检查更新", IDC_CHAT_CHECK, 702, 510, 58, 30, true);
+        hInput = mk_edit(IDC_CHAT_INPUT, 10, 510, 486, 30, true);
+        hSend = mk_button(L"发送", IDC_CHAT_SEND, 502, 510, 54, 30, true);
+        hExport = mk_button(L"导出", IDC_CHAT_EXPORT, 562, 510, 50, 30, true);
+        hCheck2 = mk_button(L"检查更新", IDC_CHAT_CHECK, 618, 510, 64, 30, true);
+        mk_button(L"设置", IDC_BTN_SETTINGS, 688, 510, 62, 30, true);
         hStatus2 = mk_label(L"未连接", 12, 550, 460, 24, true, SS_LEFT, IDC_LBL_STATUS2);
         hUpd2 = mk_label(L"", 470, 550, 280, 24, true, SS_RIGHT, IDC_LBL_UPDATE2);
 
@@ -1144,7 +1732,30 @@ public:
         set_status(L"未连接");
     }
 
-    void set_status(const std::wstring& s) { statusText = s; set_window_text(hStatus1, s); set_window_text(hStatus2, s); }
+    void set_status(const std::wstring& s) {
+        statusHintActive = false;
+        if (hwnd) KillTimer(hwnd, TIMER_STATUS_HINT);
+        statusText = s; set_window_text(hStatus1, s); set_window_text(hStatus2, s); update_tray_tip();
+    }
+    // 底部状态栏临时提示(1.7.4: 未入语音时选择设备不再写进聊天区): 显示约 2.6s 后自动恢复原状态文字
+    void show_status_hint(const std::wstring& hint) {
+        if (!hwnd) return;
+        if (!statusHintActive) { statusRestore = statusText; statusHintActive = true; }
+        statusText = hint;
+        set_window_text(hStatus1, hint);
+        set_window_text(hStatus2, hint);
+        KillTimer(hwnd, TIMER_STATUS_HINT);
+        SetTimer(hwnd, TIMER_STATUS_HINT, STATUS_HINT_MS, nullptr);
+        update_tray_tip();
+    }
+    void restore_status_after_hint() {
+        if (!statusHintActive) return;
+        statusHintActive = false;
+        statusText = statusRestore;
+        set_window_text(hStatus1, statusRestore);
+        set_window_text(hStatus2, statusRestore);
+        update_tray_tip();
+    }
     void set_update_text(const std::wstring& s) { updateText = s; set_window_text(hUpd1, s); set_window_text(hUpd2, s); }
     void set_check_button(const wchar_t* t) { set_window_text(hCheck1, t); set_window_text(hCheck2, t); }
     void on_check_clicked() {
@@ -1160,6 +1771,7 @@ public:
         for (HWND h : chatCtrls) if (h) ShowWindow(h, SW_HIDE);
         if (hVolWnd) ShowWindow(hVolWnd, SW_HIDE);   // 面板子控件随面板一起隐藏
         for (HWND h : loginCtrls) if (h) ShowWindow(h, SW_SHOW);
+        if (g_skin.enabled && hwnd) InvalidateRect(hwnd, nullptr, TRUE);
     }
     void update_owner_ui() {
         bool show = isOwner.load() && joined.load();
@@ -1170,6 +1782,7 @@ public:
         for (HWND h : loginCtrls) if (h) ShowWindow(h, SW_HIDE);
         for (HWND h : chatCtrls) if (h) ShowWindow(h, SW_SHOW);
         update_owner_ui();
+        if (g_skin.enabled && hwnd) InvalidateRect(hwnd, nullptr, TRUE);
     }
 
     // ---------- 消息显示 ----------
@@ -1220,6 +1833,12 @@ public:
             ps->dlg = h;
             return 0;
         }
+        if (g_skin.enabled) {
+            if (msg == WM_ERASEBKGND) { skin_fill_bg(h, (HDC)w); return 1; }
+            if (msg == WM_DRAWITEM) { skin_draw_button((const DRAWITEMSTRUCT*)l); return TRUE; }
+            LRESULT res;
+            if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORBTN) && skin_ctlcolor((HWND)l, msg, w, res)) return res;
+        }
         if (msg == WM_COMMAND && ps) {
             int id = LOWORD(w);
             if (id == IDOK) {
@@ -1245,14 +1864,17 @@ public:
         PromptState ps{}; ps.ok = false; ps.value[0] = 0;
         RECT rc = {0, 0, sc(400), sc(150)};
         AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0);
-        HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LightChatroomPromptWnd", title, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LightChatroomPromptWnd", title, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | (g_skin.enabled ? WS_CLIPCHILDREN : 0),
             (GetSystemMetrics(SM_CXSCREEN) - (rc.right - rc.left)) / 2, (GetSystemMetrics(SM_CYSCREEN) - (rc.bottom - rc.top)) / 2,
             rc.right - rc.left, rc.bottom - rc.top, hwnd, nullptr, hInst, &ps);
         if (!dlg) return L"";
+        skin_dark_titlebar(dlg);
         HWND lbl = CreateWindowExW(0, L"STATIC", prompt, WS_CHILD | WS_VISIBLE, sc(18), sc(16), sc(364), sc(24), dlg, nullptr, hInst, nullptr);
         ps.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD, sc(18), sc(46), sc(364), sc(28), dlg, (HMENU)(INT_PTR)1001, hInst, nullptr);
-        HWND okb = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, sc(220), sc(96), sc(74), sc(28), dlg, (HMENU)IDOK, hInst, nullptr);
-        HWND cb = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, sc(304), sc(96), sc(74), sc(28), dlg, (HMENU)IDCANCEL, hInst, nullptr);
+        HWND okb = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | skin_btn_style(BS_DEFPUSHBUTTON), sc(220), sc(96), sc(74), sc(28), dlg, (HMENU)IDOK, hInst, nullptr);
+        HWND cb = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | skin_btn_style(BS_PUSHBUTTON), sc(304), sc(96), sc(74), sc(28), dlg, (HMENU)IDCANCEL, hInst, nullptr);
+        skin_track_button(okb);
+        skin_track_button(cb);
         (void)lbl; (void)okb; (void)cb;
         if (hFont) { SendMessageW(lbl, WM_SETFONT, (WPARAM)hFont, TRUE); SendMessageW(ps.edit, WM_SETFONT, (WPARAM)hFont, TRUE); SendMessageW(okb, WM_SETFONT, (WPARAM)hFont, TRUE); SendMessageW(cb, WM_SETFONT, (WPARAM)hFont, TRUE); }
         EnableWindow(hwnd, FALSE);
@@ -1296,7 +1918,8 @@ public:
         { std::lock_guard<std::mutex> lk(membersMu); roomMembers.clear(); }
         isOwner = false;
         // 口令验证通过前只保存其他字段与旧口令/旧房主凭据
-        save_config(serverText, nickText, roomText, cfgPwd, cfgRoomPwd, cfgOwnerToken, cfgOwnerRoom, micDevIndex, spkDevIndex);
+        save_config(serverText, nickText, roomText, cfgPwd, cfgRoomPwd, cfgOwnerToken, cfgOwnerRoom, micDevIndex, spkDevIndex,
+                    micDevName, spkDevName, closeToTray);
         set_status(L"连接中...");
         everJoined = false; reconnectAttempts = 0; leavingRoom = false;
         useBinary = false; useOpus = false;
@@ -1356,22 +1979,40 @@ public:
         if (!app->waveInActive.load()) return;
         if (app->in_voice.load() && !app->muted.load()) {
             int n = (int)(hdr->dwBytesRecorded / 2);
-            const int16_t* s = (const int16_t*)hdr->lpData;
-            bool sound = false;
-            for (int i = 0; i < n; i++) if (s[i] < -100 || s[i] > 100) { sound = true; break; }
-            if (sound && n == CAP_FRAME && app->useOpus.load() && app->opusEnc) {
-                // Opus 编码后发送: [0xA2][seq:2B 大端][opus包]
-                unsigned char packet[512];
-                int plen = opus_encode(app->opusEnc, s, CAP_FRAME, packet, (opus_int32)sizeof(packet));
-                if (plen > 0) {
-                    uint16_t seq = app->txSeq.fetch_add(1) & 0xFFFF;
-                    std::string frame;
-                    frame.resize(BIN_C2S_HEAD + (size_t)plen);
-                    frame[0] = (char)BIN_MAGIC_OPUS;
-                    frame[1] = (char)((seq >> 8) & 0xFF);
-                    frame[2] = (char)(seq & 0xFF);
-                    memcpy(frame.data() + BIN_C2S_HEAD, packet, (size_t)plen);
-                    app->enqueue_binary(std::move(frame));
+            if (n == CAP_FRAME) {
+                int16_t frame[CAP_FRAME];
+                memcpy(frame, hdr->lpData, (size_t)n * sizeof(int16_t));
+                // 采集侧 DSP: AEC(需播放参考) -> 降噪 -> AGC (均在 audioMu 内串行执行)
+                if (g_audio.aec.load()) app->echoProc.process(frame, n);
+                if (g_audio.nsEnabled.load()) app->nsProc.process(frame, frame, n, g_audio.nsStrength.load() / 100.0f);
+                if (g_audio.agcEnabled.load()) app->agcProc.process(frame, n, (double)g_audio.agcTargetRms.load());
+                // VAD: 阈值 0~1(默认 0.5 时为原峰值 100) + 尾音保持 hangover ms
+                double vt = g_audio.vadThreshold.load();
+                if (vt < 0.0) vt = 0.0; if (vt > 1.0) vt = 1.0;
+                int thr = (int)std::lround(100.0 + (0.5 - vt) * 200.0);
+                if (thr < 1) thr = 1;
+                if (thr > 400) thr = 400;
+                int peak = 0;
+                for (int i = 0; i < n; i++) { int a = frame[i] < 0 ? -frame[i] : frame[i]; if (a > peak) peak = a; }
+                long long now = now_ms();
+                bool loud = peak > thr;
+                if (loud) app->vadHoldUntilMs = now + (long long)g_audio.vadHangoverMs.load();
+                bool active = loud || now < app->vadHoldUntilMs;
+                app->vadActive = active;
+                if (active && app->useOpus.load() && app->opusEnc) {
+                    // Opus 编码后发送: [0xA2][seq:2B 大端][opus包]
+                    unsigned char packet[512];
+                    int plen = opus_encode(app->opusEnc, frame, CAP_FRAME, packet, (opus_int32)sizeof(packet));
+                    if (plen > 0) {
+                        uint16_t seq = app->txSeq.fetch_add(1) & 0xFFFF;
+                        std::string out;
+                        out.resize(BIN_C2S_HEAD + (size_t)plen);
+                        out[0] = (char)BIN_MAGIC_OPUS;
+                        out[1] = (char)((seq >> 8) & 0xFF);
+                        out[2] = (char)(seq & 0xFF);
+                        memcpy(out.data() + BIN_C2S_HEAD, packet, (size_t)plen);
+                        app->enqueue_binary(std::move(out));
+                    }
                 }
             }
         }
@@ -1392,12 +2033,32 @@ public:
         app->fill_output(hdr);
         if (app->waveOutActive.load()) waveOutWrite(h, hdr, sizeof(WAVEHDR));
     }
+    // 通话码率自适应(8~24kbps 连续区间; 调用方持 audioMu, 每 2s 评估一次接收丢包率):
+    // 默认 20k 起步, 严重丢包 x0.5 / 连续拥塞 x0.85 / 连续稳定 x1.15, 下限 8k 上限 24k;
+    // 手动模式(bitrateAuto=false)下不自动改码率。
+    void maybe_adapt_bitrate_locked(long long now) {
+        if (qualityWindowStartMs == 0) { qualityWindowStartMs = now; return; }
+        if (now - qualityWindowStartMs < QUALITY_WINDOW_MS) return;
+        qualityWindowStartMs = now;
+        int lost = rxWindowLost, recv = rxWindowRecv;
+        rxWindowLost = rxWindowRecv = 0;
+        int frames = lost + recv;
+        if (frames <= 0) return;
+        if (!g_audio.bitrateAuto.load()) return;   // 手动固定码率
+        if (brCtl.observe((double)lost / (double)frames, frames) && opusEnc) {
+            opus_encoder_ctl(opusEnc, OPUS_SET_BITRATE(brCtl.bitrate()));
+            if (hwnd) PostMessageW(hwnd, WM_APP_BITRATE, (WPARAM)brCtl.bitrate(), 0);   // 刷新设置窗口当前值
+        }
+    }
     void fill_output(WAVEHDR* hdr) {
         int16_t mixed[OUT_BLOCK];
         std::lock_guard<std::mutex> lk(audioMu);
         // 活动标志的检查必须在 audioMu 内: stop_audio 在同一把锁下释放 outBufs,
         // 保证"回调正在写缓冲"与"释放缓冲"严格互斥, 不会写到已经 free 的内存。
         if (!waveOutActive.load() || !hdr || !hdr->lpData) return;
+        long long now = now_ms();
+        maybe_adapt_bitrate_locked(now);
+        drain_nack_streams_locked(now);
         for (int i = 0; i < OUT_BLOCK; i++) mixed[i] = 0;
         for (auto& kv : speakerBufs) {
             SpeakerRing* ring = kv.second.get();
@@ -1411,10 +2072,13 @@ public:
                 mixed[i] = (int16_t)sum;
             }
         }
+        if (g_audio.highpass.load()) hpOut.process_i16(mixed, OUT_BLOCK);   // 80Hz 高通(默认关)
+        if (g_audio.aec.load()) echoProc.write_ref(mixed, OUT_BLOCK);       // AEC 播放参考
         memcpy(hdr->lpData, mixed, OUT_BLOCK * 2);
     }
     // ---------- 音频设备枚举 / 安全启停 / 热切换 (参考微信语音: 切换设备不断通话) ----------
     static std::wstring mm_err_text(bool isMic, MMRESULT e) {
+        if (e == MM_ERR_OPEN_TIMEOUT) return L"设备打开超时（驱动无响应）";
         wchar_t buf[256] = L"";
         if (isMic) waveInGetErrorTextW(e, buf, 256); else waveOutGetErrorTextW(e, buf, 256);
         if (buf[0]) return buf;
@@ -1434,35 +2098,51 @@ public:
         SendMessageW(combo, CB_SETCURSEL, (WPARAM)idx, 0);
         deviceUiUpdating = old;
     }
-    // 重新枚举设备(打开下拉/进入聊天/加入语音时调用, 支持热插拔); 列表项: 0=系统默认, k>=1 -> wave 设备 k-1
+    static std::vector<std::wstring> enum_dev_names(bool isMic) {
+        std::vector<std::wstring> names;
+        names.push_back(L"系统默认");
+        if (isMic) {
+            UINT n = waveInGetNumDevs();
+            for (UINT i = 0; i < n; ++i) {
+                WAVEINCAPSW caps{};
+                std::wstring nm;
+                if (waveInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) nm = caps.szPname;
+                if (nm.empty()) nm = L"麦克风 " + std::to_wstring(i + 1);
+                names.push_back(nm);
+            }
+        } else {
+            UINT n = waveOutGetNumDevs();
+            for (UINT i = 0; i < n; ++i) {
+                WAVEOUTCAPSW caps{};
+                std::wstring nm;
+                if (waveOutGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) nm = caps.szPname;
+                if (nm.empty()) nm = L"扬声器 " + std::to_wstring(i + 1);
+                names.push_back(nm);
+            }
+        }
+        return names;
+    }
+    // 重新枚举设备(打开下拉/设备增删通知/加入语音时调用); 列表项: 0=系统默认, k>=1 -> wave 设备 k-1。
+    // 所选设备按名字恢复(热插拔后 wave 索引会整体错位); 名字已不存在 -> 回退系统默认并记 gone 供调用方提示/切换。
     void refresh_device_lists() {
         bool old = deviceUiUpdating;
         deviceUiUpdating = true;
         auto fill = [&](bool isMic) {
             HWND combo = isMic ? hMicCombo : hSpkCombo;
-            std::vector<std::wstring> names;
-            names.push_back(L"系统默认");
-            if (isMic) {
-                UINT n = waveInGetNumDevs();
-                for (UINT i = 0; i < n; ++i) {
-                    WAVEINCAPSW caps{};
-                    std::wstring nm;
-                    if (waveInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) nm = caps.szPname;
-                    if (nm.empty()) nm = L"麦克风 " + std::to_wstring(i + 1);
-                    names.push_back(nm);
-                }
-            } else {
-                UINT n = waveOutGetNumDevs();
-                for (UINT i = 0; i < n; ++i) {
-                    WAVEOUTCAPSW caps{};
-                    std::wstring nm;
-                    if (waveOutGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) nm = caps.szPname;
-                    if (nm.empty()) nm = L"扬声器 " + std::to_wstring(i + 1);
-                    names.push_back(nm);
-                }
-            }
+            std::vector<std::wstring> names = enum_dev_names(isMic);
+            std::wstring& want = isMic ? micDevName : spkDevName;
             int& idx = isMic ? micDevIndex : spkDevIndex;
-            if (idx < 0 || idx >= (int)names.size()) idx = 0;
+            bool& gone = isMic ? micDevGone : spkDevGone;
+            gone = false;
+            if (!want.empty()) {
+                int found = -1;
+                for (size_t i = 1; i < names.size(); ++i) if (names[i] == want) { found = (int)i; break; }
+                if (found >= 0) idx = found;
+                else { gone = (idx > 0); idx = 0; want.clear(); }
+            } else if (idx < 0 || idx >= (int)names.size()) {
+                idx = 0;   // 旧配置只有索引时: 越界即回退默认
+            }
+            if (idx > 0 && idx < (int)names.size()) want = names[idx]; else want.clear();
             if (combo) {
                 SendMessageW(combo, CB_RESETCONTENT, 0, 0);
                 for (size_t i = 0; i < names.size(); ++i) {
@@ -1482,10 +2162,43 @@ public:
             { std::lock_guard<std::mutex> lk(ownerMu); tok = curOwnerToken; }
             bool owner = isOwner.load();
             save_config(joinServer, joinNick, joinRoom, joinPwd, joinRoomPwd,
-                        owner ? tok : cfgOwnerToken, owner ? joinRoom : cfgOwnerRoom, micDevIndex, spkDevIndex);
+                        owner ? tok : cfgOwnerToken, owner ? joinRoom : cfgOwnerRoom, micDevIndex, spkDevIndex,
+                        micDevName, spkDevName, closeToTray);
         } else {
-            save_config(cfgServer, cfgNick, cfgRoom, cfgPwd, cfgRoomPwd, cfgOwnerToken, cfgOwnerRoom, micDevIndex, spkDevIndex);
+            save_config(cfgServer, cfgNick, cfgRoom, cfgPwd, cfgRoomPwd, cfgOwnerToken, cfgOwnerRoom,
+                        micDevIndex, spkDevIndex, micDevName, spkDevName, closeToTray);
         }
+    }
+    // 设备枚举热插拔通知(1.7.3): 运行中插入/拔出设备时刷新下拉; 语音中选中设备被拔自动切默认
+    void on_device_dropdown() {
+        refresh_device_lists();
+        handle_gone_devices();
+    }
+    void handle_gone_devices() {
+        bool m = micDevGone, s = spkDevGone;
+        micDevGone = spkDevGone = false;
+        if (!m && !s) return;
+        bool inCall = in_voice.load() && joined.load();
+        if (m) {
+            append_line(inCall ? L"[系统] 所选麦克风已断开，自动切换到系统默认设备" : L"[系统] 所选麦克风已断开，已改为系统默认");
+            if (inCall) restart_audio_side(true, micDevIndex);
+        }
+        if (s) {
+            append_line(inCall ? L"[系统] 所选扬声器已断开，自动切换到系统默认设备" : L"[系统] 所选扬声器已断开，已改为系统默认");
+            if (inCall) restart_audio_side(false, spkDevIndex);
+        }
+        if (!inCall) save_device_prefs();
+    }
+    void on_devices_changed() {
+        // 只有音频设备集合真的变化才刷新(避免 U 盘/摄像头等其它设备广播反复重建下拉)
+        if (enum_dev_names(true) == micDevNames && enum_dev_names(false) == spkDevNames) return;
+        refresh_device_lists();
+        handle_gone_devices();
+    }
+    void schedule_dev_refresh() {
+        if (!hwnd) return;
+        KillTimer(hwnd, TIMER_DEV_REFRESH);
+        SetTimer(hwnd, TIMER_DEV_REFRESH, 250, nullptr);
     }
     void apply_device_result(bool isMic, int wanted, int used, bool announce) {
         if (used < 0) return;
@@ -1504,20 +2217,78 @@ public:
         }
     }
     struct DevPick { int index = -1; MMRESULT err = 0; };
-    bool open_mic_dev(UINT devId, MMRESULT& err) {
+    // 设备打开放工作线程 + 超时(1.7.3): 蓝牙/虚拟声卡/已拔出端点的 waveInOpen/waveOutOpen 会同步阻塞数秒,
+    // 以前在 UI 线程直接调用表现为"选择设备/加入语音卡死"。这里最多等 timeoutMs(受总预算 deadline 约束),
+    // 超时即视为失败, 由 pick_* 按 所选 -> 系统默认 -> 其他设备 回退。打开前先 WAVE_FORMAT_QUERY(不支持直接失败)。
+    struct DevOpenJob {
+        bool isMic = false;
+        UINT dev = 0;
+        ClientApp* app = nullptr;
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        bool abandoned = false;
+        HANDLE h = nullptr;
+        MMRESULT err = 0;
+    };
+    static HANDLE open_wave_dev_blocking(bool isMic, UINT dev, ClientApp* app, MMRESULT& err) {
         WAVEFORMATEX fmt{};
         fmt.wFormatTag = WAVE_FORMAT_PCM; fmt.nChannels = 1; fmt.nSamplesPerSec = SR;
         fmt.wBitsPerSample = 16; fmt.nBlockAlign = 2; fmt.nAvgBytesPerSec = SR * 2; fmt.cbSize = 0;
+        // 查询共享模式是否接受 48kHz/单声道/16bit(系统自动重采样); 不支持直接返回错误, 不再等待打开
+        MMRESULT q = isMic ? waveInOpen(nullptr, dev, &fmt, 0, 0, WAVE_FORMAT_QUERY)
+                           : waveOutOpen(nullptr, dev, &fmt, 0, 0, WAVE_FORMAT_QUERY);
+        if (q != MMSYSERR_NOERROR) { err = q; return nullptr; }
+        if (isMic) {
+            HWAVEIN h = nullptr;
+            err = waveInOpen(&h, dev, &fmt, (DWORD_PTR)waveInProc, (DWORD_PTR)app, CALLBACK_FUNCTION);
+            return err == MMSYSERR_NOERROR ? (HANDLE)h : nullptr;
+        }
+        HWAVEOUT h = nullptr;
+        err = waveOutOpen(&h, dev, &fmt, (DWORD_PTR)waveOutProc, (DWORD_PTR)app, CALLBACK_FUNCTION);
+        return err == MMSYSERR_NOERROR ? (HANDLE)h : nullptr;
+    }
+    HANDLE open_wave_dev(bool isMic, UINT devId, MMRESULT& err, long long deadlineMs) {
+        int waitMs = (int)(deadlineMs - now_ms());
+        if (waitMs <= 0) { err = MM_ERR_OPEN_TIMEOUT; return nullptr; }
+        if (waitMs > DEV_OPEN_TIMEOUT_MS) waitMs = DEV_OPEN_TIMEOUT_MS;
+        auto job = std::make_shared<DevOpenJob>();
+        job->isMic = isMic; job->dev = devId; job->app = this;
+        std::thread([job]() {
+            MMRESULT e = 0;
+            HANDLE h = open_wave_dev_blocking(job->isMic, job->dev, job->app, e);
+            bool closeNow = false;
+            {
+                std::lock_guard<std::mutex> lk(job->mu);
+                job->h = h; job->err = e; job->done = true;
+                if (job->abandoned && h) closeNow = true;   // UI 已超时放弃: 迟到的句柄由本线程关闭
+            }
+            job->cv.notify_all();
+            if (closeNow) { if (job->isMic) waveInClose((HWAVEIN)h); else waveOutClose((HWAVEOUT)h); }
+        }).detach();
+        std::unique_lock<std::mutex> lk(job->mu);
+        bool finished = job->cv.wait_for(lk, std::chrono::milliseconds(waitMs), [&] { return job->done; });
+        if (!finished) finished = job->done;   // 超时边缘恰好完成: 仍接手结果
+        if (finished) { err = job->err; return job->h; }
+        job->abandoned = true;
+        err = MM_ERR_OPEN_TIMEOUT;
+        return nullptr;
+    }
+    static bool dev_active(bool isMic, UINT dev) {
+        if (isMic) { WAVEINCAPSW caps{}; return waveInGetDevCapsW(dev, &caps, sizeof(caps)) == MMSYSERR_NOERROR; }
+        WAVEOUTCAPSW caps{}; return waveOutGetDevCapsW(dev, &caps, sizeof(caps)) == MMSYSERR_NOERROR;
+    }
+    bool open_mic_dev(UINT devId, MMRESULT& err, long long deadlineMs) {
         const int NBUF = 4;
         inBufs.assign(NBUF, std::vector<uint8_t>(CAP_FRAME * 2, 0));
         inHdrs.assign(NBUF, WAVEHDR{});
-        HWAVEIN h = nullptr;
-        err = waveInOpen(&h, devId, &fmt, (DWORD_PTR)waveInProc, (DWORD_PTR)this, CALLBACK_FUNCTION);
-        if (err != MMSYSERR_NOERROR) {
+        HANDLE hh = open_wave_dev(true, devId, err, deadlineMs);
+        if (!hh) {
             std::lock_guard<std::mutex> lk(audioMu);
             inBufs.clear(); inHdrs.clear();
             return false;
         }
+        HWAVEIN h = (HWAVEIN)hh;
         hWaveIn = h;
         waveInActive.store(true);
         for (int i = 0; i < NBUF; i++) {
@@ -1529,20 +2300,17 @@ public:
         waveInStart(h);
         return true;
     }
-    bool open_spk_dev(UINT devId, MMRESULT& err) {
-        WAVEFORMATEX fmt{};
-        fmt.wFormatTag = WAVE_FORMAT_PCM; fmt.nChannels = 1; fmt.nSamplesPerSec = SR;
-        fmt.wBitsPerSample = 16; fmt.nBlockAlign = 2; fmt.nAvgBytesPerSec = SR * 2; fmt.cbSize = 0;
+    bool open_spk_dev(UINT devId, MMRESULT& err, long long deadlineMs) {
         const int NBUF = 4;
         outBufs.assign(NBUF, std::vector<uint8_t>(OUT_BLOCK * 2, 0));
         outHdrs.assign(NBUF, WAVEHDR{});
-        HWAVEOUT h = nullptr;
-        err = waveOutOpen(&h, devId, &fmt, (DWORD_PTR)waveOutProc, (DWORD_PTR)this, CALLBACK_FUNCTION);
-        if (err != MMSYSERR_NOERROR) {
+        HANDLE hh = open_wave_dev(false, devId, err, deadlineMs);
+        if (!hh) {
             std::lock_guard<std::mutex> lk(audioMu);
             outBufs.clear(); outHdrs.clear();
             return false;
         }
+        HWAVEOUT h = (HWAVEOUT)hh;
         hWaveOut = h;
         // 新设备起点: 清掉旧的解码余量, 让抖动缓冲重新预缓冲, 避免切到新声卡先播一段旧积压
         {
@@ -1559,15 +2327,17 @@ public:
         }
         return true;
     }
-    // 优先用户所选 -> 系统默认 -> 任意可用设备(热插拔/被独占时自动兜底)
-    DevPick pick_mic(int prefer) {
+    // 优先用户所选 -> 系统默认 -> 任意可用设备(热插拔/被独占时自动兜底); 总等待受 deadline 预算约束
+    DevPick pick_mic(int prefer, long long deadlineMs) {
         DevPick p;
         UINT n = waveInGetNumDevs();
         auto tryIdx = [&](int idx) -> bool {
             if (idx == p.index) return false;
+            if (now_ms() >= deadlineMs) { p.err = MM_ERR_OPEN_TIMEOUT; return false; }
             UINT dev = idx <= 0 ? WAVE_MAPPER : (UINT)(idx - 1);
+            if (idx > 0 && (idx > (int)n || !dev_active(true, dev))) { p.err = MMSYSERR_BADDEVICEID; return false; }
             MMRESULT e = 0;
-            if (open_mic_dev(dev, e)) { p.index = idx; p.err = 0; return true; }
+            if (open_mic_dev(dev, e, deadlineMs)) { p.index = idx; p.err = 0; return true; }
             p.err = e; return false;
         };
         if (prefer > 0 && prefer <= (int)n && tryIdx(prefer)) return p;
@@ -1575,14 +2345,16 @@ public:
         for (int i = 1; i <= (int)n; i++) if (i != prefer && tryIdx(i)) return p;
         return p;
     }
-    DevPick pick_spk(int prefer) {
+    DevPick pick_spk(int prefer, long long deadlineMs) {
         DevPick p;
         UINT n = waveOutGetNumDevs();
         auto tryIdx = [&](int idx) -> bool {
             if (idx == p.index) return false;
+            if (now_ms() >= deadlineMs) { p.err = MM_ERR_OPEN_TIMEOUT; return false; }
             UINT dev = idx <= 0 ? WAVE_MAPPER : (UINT)(idx - 1);
+            if (idx > 0 && (idx > (int)n || !dev_active(false, dev))) { p.err = MMSYSERR_BADDEVICEID; return false; }
             MMRESULT e = 0;
-            if (open_spk_dev(dev, e)) { p.index = idx; p.err = 0; return true; }
+            if (open_spk_dev(dev, e, deadlineMs)) { p.index = idx; p.err = 0; return true; }
             p.err = e; return false;
         };
         if (prefer > 0 && prefer <= (int)n && tryIdx(prefer)) return p;
@@ -1636,25 +2408,36 @@ public:
         outBufs.clear(); outHdrs.clear();
     }
     bool start_audio() {
-        if (!opusEnc) {
-            int err = 0;
-            opusEnc = opus_encoder_create(SR, 1, OPUS_APPLICATION_VOIP, &err);
-            if (!opusEnc || err != OPUS_OK) { opusEnc = nullptr; return false; }
-            opus_encoder_ctl(opusEnc, OPUS_SET_BITRATE(OPUS_BITRATE));
-            opus_encoder_ctl(opusEnc, OPUS_SET_INBAND_FEC(1));      // 丢包可用下一帧重建
-            opus_encoder_ctl(opusEnc, OPUS_SET_PACKET_LOSS_PERC(10));
+        {
+            std::lock_guard<std::mutex> lk(audioMu);
+            brCtl.set_range(g_audio.bitrateMin.load() * 1000, g_audio.bitrateMax.load() * 1000);
+            if (!opusEnc) {
+                int err = 0;
+                opusEnc = opus_encoder_create(SR, 1, OPUS_APPLICATION_VOIP, &err);
+                if (!opusEnc || err != OPUS_OK) { opusEnc = nullptr; return false; }
+            }
+            opus_encoder_ctl(opusEnc, OPUS_SET_INBAND_FEC(1));      // FEC: 丢包可用下一帧重建
+            opus_encoder_ctl(opusEnc, OPUS_SET_PACKET_LOSS_PERC(g_audio.fecLoss.load()));
             opus_encoder_ctl(opusEnc, OPUS_SET_DTX(1));             // 静音段极小包
             opus_encoder_ctl(opusEnc, OPUS_SET_COMPLEXITY(5));
+            // 每次进入语音: 自动模式在用户范围内从起步值(默认20k)开始; 手动模式用设定值; 丢包统计窗口清零
+            if (g_audio.bitrateAuto.load()) brCtl.reset(); else brCtl.reset_to(g_audio.manualBitrate.load());
+            opus_encoder_ctl(opusEnc, OPUS_SET_BITRATE(g_audio.bitrateAuto.load() ? brCtl.bitrate() : g_audio.manualBitrate.load()));
+            rxWindowLost = rxWindowRecv = 0;
+            qualityWindowStartMs = now_ms();
+            nsProc.reset(); agcProc.reset(); echoProc.reset(); hpOut.setHighpass(80.0, (double)SR); hpOut.reset();
+            vadHoldUntilMs = 0; vadActive = false;
         }
         in_voice.store(true);
-        DevPick mp = pick_mic(micDevIndex);
+        long long deadline = now_ms() + DEV_OPEN_BUDGET_MS;
+        DevPick mp = pick_mic(micDevIndex, deadline);
         if (mp.index < 0) {
             stop_audio();
             std::wstring msg = L"麦克风无法打开（" + mm_err_text(true, mp.err) + L"）。\n请检查: 设置>隐私和安全性>麦克风 是否允许桌面应用; 设备是否被其他程序独占; 或在上方下拉改用其他设备。";
             MessageBoxW(hwnd, msg.c_str(), L"麦克风不可用", MB_OK | MB_ICONERROR);
             return false;
         }
-        DevPick sp = pick_spk(spkDevIndex);
+        DevPick sp = pick_spk(spkDevIndex, deadline);
         if (sp.index < 0) {
             stop_audio();
             std::wstring msg = L"扬声器无法打开（" + mm_err_text(false, sp.err) + L"）。\n请检查: 设备是否被其他程序独占; 或在上方下拉改用其他设备。";
@@ -1670,6 +2453,10 @@ public:
         stop_mic();
         stop_spk();
         std::lock_guard<std::mutex> lk(audioMu);
+        rxWindowLost = rxWindowRecv = 0;
+        nackStreams.clear(); rxLastStatsSeq.clear();
+        nsProc.reset(); agcProc.reset(); echoProc.reset(); hpOut.reset();
+        vadHoldUntilMs = 0; vadActive = false;
         speakerBufs.clear(); speakerGain.clear();
         for (auto& kv : opusDecs) if (kv.second) opus_decoder_destroy(kv.second);
         opusDecs.clear();
@@ -1683,6 +2470,7 @@ public:
         EnableWindow(hMicCombo, TRUE); EnableWindow(hSpkCombo, TRUE);
         muted = false;
         reset_volume_panel();
+        update_tray_tip();
         trim_process_memory();
     }
     void exit_voice_on_device_error(bool isMic, MMRESULT err) {
@@ -1694,7 +2482,30 @@ public:
         std::wstring msg = L"所选" + what + L"无法打开（" + mm_err_text(isMic, err) + L"）。\n请检查: 设置>隐私和安全性>麦克风 是否允许桌面应用; 设备是否被其他程序独占; 或在上方下拉改用其他设备。";
         MessageBoxW(hwnd, msg.c_str(), L"音频设备不可用", MB_OK | MB_ICONERROR);
     }
-    // 语音中切换设备: 只停用并重启被切换的那一侧, 另一侧设备/Opus会话/服务器语音房间全部保持(不重发 voice_join、不掉线)
+    // 语音中切换/重开某一侧设备: 只停用并重启被切换的那一侧, 另一侧设备/Opus会话/服务器语音房间全部保持(不重发 voice_join、不掉线)
+    void restart_audio_side(bool isMic, int sel) {
+        if (switchingDevice) return;
+        const wchar_t* what = isMic ? L"麦克风" : L"扬声器";
+        switchingDevice = true;
+        EnableWindow(hMicCombo, FALSE); EnableWindow(hSpkCombo, FALSE);
+        if (isMic) stop_mic(); else stop_spk();
+        long long deadline = now_ms() + DEV_OPEN_BUDGET_MS;
+        DevPick p = isMic ? pick_mic(sel, deadline) : pick_spk(sel, deadline);
+        switchingDevice = false;
+        EnableWindow(hMicCombo, TRUE); EnableWindow(hSpkCombo, TRUE);
+        if (p.index < 0) {
+            save_device_prefs();
+            exit_voice_on_device_error(isMic, p.err);
+            return;
+        }
+        if (p.index != sel) {
+            apply_device_result(isMic, sel, p.index, true);
+        } else {
+            set_combo_index(isMic ? hMicCombo : hSpkCombo, p.index);
+            append_line(std::wstring(L"[系统] 已切换") + what + L"：" + device_name(isMic, p.index));
+        }
+        save_device_prefs();
+    }
     void on_device_changed(bool isMic) {
         if (deviceUiUpdating || switchingDevice) return;
         HWND combo = isMic ? hMicCombo : hSpkCombo;
@@ -1702,28 +2513,16 @@ public:
         if (sel == CB_ERR || sel < 0) sel = 0;
         int oldIdx = isMic ? micDevIndex : spkDevIndex;
         if (sel == oldIdx) return;
-        if (isMic) micDevIndex = sel; else spkDevIndex = sel;
+        if (isMic) { micDevIndex = sel; micDevName = sel > 0 ? device_name(true, sel) : L""; }
+        else { spkDevIndex = sel; spkDevName = sel > 0 ? device_name(false, sel) : L""; }
         save_device_prefs();
         const wchar_t* what = isMic ? L"麦克风" : L"扬声器";
         if (!in_voice.load() || !joined.load()) {
-            append_line(std::wstring(L"[系统] 已选择") + what + L"：" + device_name(isMic, sel) + L"，加入语音后生效");
+            // 1.7.4: 不写入聊天区(避免误当成聊天记录), 改底部状态栏临时提示后自动恢复
+            show_status_hint(std::wstring(L"已选") + what + L"：" + device_name(isMic, sel) + L"（加入语音后生效）");
             return;
         }
-        switchingDevice = true;
-        EnableWindow(hMicCombo, FALSE); EnableWindow(hSpkCombo, FALSE);
-        if (isMic) stop_mic(); else stop_spk();
-        DevPick p = isMic ? pick_mic(sel) : pick_spk(sel);
-        switchingDevice = false;
-        EnableWindow(hMicCombo, TRUE); EnableWindow(hSpkCombo, TRUE);
-        if (p.index < 0) {
-            exit_voice_on_device_error(isMic, p.err);
-            return;
-        }
-        if (p.index != sel) {
-            apply_device_result(isMic, sel, p.index, true);
-        } else {
-            append_line(std::wstring(L"[系统] 已切换") + what + L"：" + device_name(isMic, p.index));
-        }
+        restart_audio_side(isMic, sel);
     }
     void on_voice_join_clicked() {
         if (!joined.load() || in_voice.load()) return;
@@ -1732,12 +2531,14 @@ public:
             return;
         }
         refresh_device_lists();
+        handle_gone_devices();   // 启动期间被拔掉的设备: 提示并回退系统默认, 不拿陈旧设备索引去打开
         if (!start_audio()) return;
         muted = false;
         SetWindowTextW(hVStatus, L"语音：已加入（服务器中继）");
         EnableWindow(hVoiceJoin, FALSE);
         EnableWindow(hVoiceMute, TRUE); SetWindowTextW(hVoiceMute, L"静音");
         EnableWindow(hVoiceLeave, TRUE);
+        update_tray_tip();
         enqueue("{\"type\": \"voice_join\"}");
     }
     void on_voice_mute_clicked() {
@@ -1773,7 +2574,8 @@ public:
         hVolEmpty = mk_vol(L"STATIC",
             L"当前没有其他成员加入语音通话。\r\n同房间其他成员点「加入语音」后，这里会出现每人一条 0–200% 的音量滑块；\r\n调节只影响你本机收听，不会改变发送出去的音频。",
             WS_VISIBLE | SS_LEFT, 12, VOL_TOP_Y + 8, 390, 96);
-        hVolReset = mk_vol(L"BUTTON", L"全部恢复 100%", WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 12, 0, 140, 30, IDC_VOL_RESET);
+        hVolReset = mk_vol(L"BUTTON", L"全部恢复 100%", WS_VISIBLE | WS_TABSTOP | skin_btn_style(BS_PUSHBUTTON), 12, 0, 140, 30, IDC_VOL_RESET);
+        skin_track_button(hVolReset);
         layout_volume_panel();
     }
     void set_volume_hint(size_t n) {
@@ -1919,6 +2721,12 @@ public:
             SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)app);
         } else app = (ClientApp*)GetWindowLongPtrW(h, GWLP_USERDATA);
         if (!app) return DefWindowProcW(h, msg, wp, lp);
+        if (g_skin.enabled) {
+            if (msg == WM_ERASEBKGND) { skin_fill_bg(h, (HDC)wp); return 1; }
+            if (msg == WM_DRAWITEM) { skin_draw_button((const DRAWITEMSTRUCT*)lp); return TRUE; }
+            LRESULT res;
+            if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORBTN) && skin_ctlcolor((HWND)lp, msg, wp, res)) return res;
+        }
         switch (msg) {
             case WM_COMMAND:
                 if (LOWORD(wp) == IDC_VOL_RESET) app->on_volume_reset();
@@ -1951,6 +2759,441 @@ public:
             wchar_t pb[16]; swprintf(pb, 16, L"%d%%", pos); SetWindowTextW(v.pct, pb);
             break;
         }
+    }
+
+    // ---------- 设置窗口(通话质量: 每项注明作用与代价, 默认关闭/当前值) ----------
+    HWND hBrSlider = nullptr, hBrEdit = nullptr, hBrAutoBtn = nullptr, hBrMinEdit = nullptr, hBrMaxEdit = nullptr;
+    HWND hCurBrLbl = nullptr;
+    HWND hOptNack = nullptr, hOptAec = nullptr, hOptHp = nullptr;
+    HWND hFecSlider = nullptr, hFecEdit = nullptr;
+    HWND hJitAuto = nullptr, hJitSlider = nullptr, hJitEdit = nullptr, hJitMinEdit = nullptr, hJitMaxEdit = nullptr;
+    HWND hOptNs = nullptr, hNsSlider = nullptr, hNsEdit = nullptr;
+    HWND hVadSlider = nullptr, hVadEdit = nullptr, hVadHangSlider = nullptr, hVadHangEdit = nullptr;
+    HWND hOptAgc = nullptr, hAgcSlider = nullptr, hAgcEdit = nullptr;
+
+    static void set_edit_int(HWND h, int v) { if (h) { wchar_t b[32]; swprintf(b, 32, L"%d", v); SetWindowTextW(h, b); } }
+    static void set_edit_kbps(HWND h, int bps) { if (h) { wchar_t b[32]; swprintf(b, 32, L"%.1f", bps / 1000.0); SetWindowTextW(h, b); } }
+    static int parse_int_edit(HWND h, int lo, int hi, int fallback) {
+        if (!h) return fallback;
+        std::wstring t = wtrim(get_window_text(h));
+        wchar_t* ep = nullptr;
+        long v = wcstol(t.c_str(), &ep, 10);
+        if (ep == t.c_str() || *ep != 0) return fallback;
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        return (int)v;
+    }
+    static double parse_double_edit(HWND h, double lo, double hi, double fallback) {
+        if (!h) return fallback;
+        std::wstring t = wtrim(get_window_text(h));
+        wchar_t* ep = nullptr;
+        double v = wcstod(t.c_str(), &ep);
+        if (ep == t.c_str() || *ep != 0) return fallback;
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        return v;
+    }
+    static LRESULT CALLBACK NumberEditSubProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+        if (msg == WM_KEYDOWN && w == VK_RETURN) {
+            PostMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), EN_KILLFOCUS), (LPARAM)h);
+            return 0;
+        }
+        if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, NumberEditSubProc, id);
+        return DefSubclassProc(h, msg, w, l);
+    }
+    static LRESULT CALLBACK SettingsWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+        ClientApp* app = nullptr;
+        if (msg == WM_NCCREATE) { app = (ClientApp*)((CREATESTRUCTW*)l)->lpCreateParams; SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)app); }
+        else app = (ClientApp*)GetWindowLongPtrW(h, GWLP_USERDATA);
+        if (!app) return DefWindowProcW(h, msg, w, l);
+        if (g_skin.enabled) {
+            if (msg == WM_ERASEBKGND) { skin_fill_bg(h, (HDC)w); return 1; }
+            if (msg == WM_DRAWITEM) { skin_draw_button((const DRAWITEMSTRUCT*)l); return TRUE; }
+            LRESULT res;
+            if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORBTN) && skin_ctlcolor((HWND)l, msg, w, res)) return res;
+        }
+        switch (msg) {
+            case WM_HSCROLL: {
+                HWND sl = (HWND)l;
+                if (sl) app->on_setting_slider(GetDlgCtrlID(sl));
+                return 0;
+            }
+            case WM_COMMAND: {
+                int id = LOWORD(w), code = HIWORD(w);
+                if (code == EN_KILLFOCUS && ((id >= IDC_BITRATE_EDIT && id <= IDC_AGC_EDIT) ||
+                    id == IDC_JIT_MIN_EDIT || id == IDC_JIT_MAX_EDIT)) { app->on_setting_edit(id); return 0; }
+                if (code == BN_CLICKED && (id == IDC_BITRATE_AUTO || id == IDC_OPT_NACK || id == IDC_OPT_AEC ||
+                    id == IDC_OPT_HIGHPASS || id == IDC_OPT_JITTER_AUTO || id == IDC_OPT_NS || id == IDC_OPT_AGC)) {
+                    app->on_setting_toggle(id);
+                    return 0;
+                }
+                if (id == IDOK || id == IDCANCEL) { DestroyWindow(h); return 0; }
+                return 0;
+            }
+            case WM_CLOSE: DestroyWindow(h); return 0;
+            case WM_DESTROY:
+                app->clear_settings_handles();
+                PostQuitMessage(0);
+                return 0;
+        }
+        return DefWindowProcW(h, msg, w, l);
+    }
+    void clear_settings_handles() {
+        hBrSlider = hBrEdit = hBrAutoBtn = hBrMinEdit = hBrMaxEdit = hCurBrLbl = nullptr;
+        hOptNack = hOptAec = hOptHp = nullptr;
+        hFecSlider = hFecEdit = nullptr;
+        hJitAuto = hJitSlider = hJitEdit = hJitMinEdit = hJitMaxEdit = nullptr;
+        hOptNs = hNsSlider = hNsEdit = nullptr;
+        hVadSlider = hVadEdit = hVadHangSlider = hVadHangEdit = nullptr;
+        hOptAgc = hAgcSlider = hAgcEdit = nullptr;
+    }
+    void sync_toggle_texts() {
+        auto set = [&](HWND h, const wchar_t* base, bool on) {
+            if (!h) return;
+            std::wstring t = std::wstring(base) + (on ? L"：开" : L"：关");
+            SetWindowTextW(h, t.c_str());
+            InvalidateRect(h, nullptr, TRUE);
+        };
+        set(hBrAutoBtn, L"自动", g_audio.bitrateAuto.load());
+        set(hOptNack, L"NACK 重传", g_audio.nack.load());
+        set(hOptAec, L"AEC 回声消除", g_audio.aec.load());
+        set(hOptHp, L"80Hz 高通", g_audio.highpass.load());
+        set(hJitAuto, L"抖动自动", g_audio.jitterAuto.load());
+        set(hOptNs, L"降噪", g_audio.nsEnabled.load());
+        set(hOptAgc, L"AGC", g_audio.agcEnabled.load());
+    }
+    void sync_bitrate_ui() {
+        if (!hBrSlider) return;
+        int minK = g_audio.bitrateMin.load(), maxK = g_audio.bitrateMax.load();
+        int curBps;
+        {
+            std::lock_guard<std::mutex> lk(audioMu);
+            curBps = g_audio.bitrateAuto.load() ? brCtl.bitrate() : g_audio.manualBitrate.load();
+        }
+        int curK = (curBps + 50) / 100;   // 0.1kbps
+        if (curK < 60) curK = 60;
+        if (curK > 480) curK = 480;
+        SendMessageW(hBrSlider, TBM_SETPOS, TRUE, curK);
+        if (GetFocus() != hBrEdit) set_edit_kbps(hBrEdit, curK * 100);
+        if (hBrMinEdit && GetFocus() != hBrMinEdit) set_edit_int(hBrMinEdit, minK);
+        if (hBrMaxEdit && GetFocus() != hBrMaxEdit) set_edit_int(hBrMaxEdit, maxK);
+        if (hCurBrLbl) {
+            wchar_t b[96];
+            swprintf(b, 96, L"当前码率：%.1f kbps（%s，范围 %d~%d）", curK / 10.0, g_audio.bitrateAuto.load() ? L"自动" : L"手动", minK, maxK);
+            SetWindowTextW(hCurBrLbl, b);
+        }
+    }
+    void sync_settings_ui() {
+        sync_toggle_texts();
+        sync_bitrate_ui();
+        if (hFecSlider) SendMessageW(hFecSlider, TBM_SETPOS, TRUE, g_audio.fecLoss.load());
+        if (hFecEdit && GetFocus() != hFecEdit) set_edit_int(hFecEdit, g_audio.fecLoss.load());
+        if (hJitSlider) SendMessageW(hJitSlider, TBM_SETPOS, TRUE, g_audio.jitterMs.load());
+        if (hJitEdit && GetFocus() != hJitEdit) set_edit_int(hJitEdit, g_audio.jitterMs.load());
+        if (hJitMinEdit && GetFocus() != hJitMinEdit) set_edit_int(hJitMinEdit, g_audio.jitterMin.load());
+        if (hJitMaxEdit && GetFocus() != hJitMaxEdit) set_edit_int(hJitMaxEdit, g_audio.jitterMax.load());
+        if (hNsSlider) SendMessageW(hNsSlider, TBM_SETPOS, TRUE, g_audio.nsStrength.load());
+        if (hNsEdit && GetFocus() != hNsEdit) set_edit_int(hNsEdit, g_audio.nsStrength.load());
+        if (hVadSlider) SendMessageW(hVadSlider, TBM_SETPOS, TRUE, (int)std::lround(g_audio.vadThreshold.load() * 100.0));
+        if (hVadEdit && GetFocus() != hVadEdit) { wchar_t b[32]; swprintf(b, 32, L"%.2f", g_audio.vadThreshold.load()); SetWindowTextW(hVadEdit, b); }
+        if (hVadHangSlider) SendMessageW(hVadHangSlider, TBM_SETPOS, TRUE, g_audio.vadHangoverMs.load());
+        if (hVadHangEdit && GetFocus() != hVadHangEdit) set_edit_int(hVadHangEdit, g_audio.vadHangoverMs.load());
+        if (hAgcSlider) SendMessageW(hAgcSlider, TBM_SETPOS, TRUE, g_audio.agcTargetRms.load());
+        if (hAgcEdit && GetFocus() != hAgcEdit) set_edit_int(hAgcEdit, g_audio.agcTargetRms.load());
+        if (hNsSlider) EnableWindow(hNsSlider, g_audio.nsEnabled.load() ? TRUE : FALSE);
+        if (hNsEdit) EnableWindow(hNsEdit, g_audio.nsEnabled.load() ? TRUE : FALSE);
+        if (hAgcSlider) EnableWindow(hAgcSlider, g_audio.agcEnabled.load() ? TRUE : FALSE);
+        if (hAgcEdit) EnableWindow(hAgcEdit, g_audio.agcEnabled.load() ? TRUE : FALSE);
+        if (hJitSlider) EnableWindow(hJitSlider, g_audio.jitterAuto.load() ? FALSE : TRUE);
+        if (hJitEdit) EnableWindow(hJitEdit, g_audio.jitterAuto.load() ? FALSE : TRUE);
+    }
+    // 把当前设置立即作用到正在进行的语音(编解码器/抖动缓冲/采集链路都直接读 g_audio)
+    void apply_audio_live() {
+        std::lock_guard<std::mutex> lk(audioMu);
+        brCtl.set_range(g_audio.bitrateMin.load() * 1000, g_audio.bitrateMax.load() * 1000);
+        if (opusEnc) {
+            int want = g_audio.bitrateAuto.load() ? brCtl.bitrate() : g_audio.manualBitrate.load();
+            opus_encoder_ctl(opusEnc, OPUS_SET_BITRATE(want));
+            opus_encoder_ctl(opusEnc, OPUS_SET_PACKET_LOSS_PERC(g_audio.fecLoss.load()));
+        }
+        if (!g_audio.nack.load()) { nackStreams.clear(); rxLastStatsSeq.clear(); }
+        if (!g_audio.aec.load()) echoProc.reset();
+        if (!g_audio.nsEnabled.load()) nsProc.reset();
+        if (!g_audio.agcEnabled.load()) agcProc.reset();
+    }
+    void on_setting_toggle(int id) {
+        switch (id) {
+            case IDC_BITRATE_AUTO: {
+                bool on = !g_audio.bitrateAuto.load();
+                g_audio.bitrateAuto.store(on);
+                if (on) {
+                    // 从当前固定值继续在范围内自适应
+                    std::lock_guard<std::mutex> lk(audioMu);
+                    brCtl.set_range(g_audio.bitrateMin.load() * 1000, g_audio.bitrateMax.load() * 1000);
+                    brCtl.reset_to(g_audio.manualBitrate.load());
+                } else {
+                    std::lock_guard<std::mutex> lk(audioMu);
+                    g_audio.manualBitrate.store(brCtl.bitrate());
+                }
+                break;
+            }
+            case IDC_OPT_NACK: g_audio.nack.store(!g_audio.nack.load()); break;
+            case IDC_OPT_AEC: g_audio.aec.store(!g_audio.aec.load()); break;
+            case IDC_OPT_HIGHPASS: g_audio.highpass.store(!g_audio.highpass.load()); break;
+            case IDC_OPT_JITTER_AUTO: g_audio.jitterAuto.store(!g_audio.jitterAuto.load()); break;
+            case IDC_OPT_NS: g_audio.nsEnabled.store(!g_audio.nsEnabled.load()); break;
+            case IDC_OPT_AGC: g_audio.agcEnabled.store(!g_audio.agcEnabled.load()); break;
+        }
+        apply_audio_live();
+        sync_settings_ui();
+    }
+    void on_setting_slider(int id) {
+        if (id == IDC_BITRATE_SLIDER && hBrSlider) {
+            int d = (int)SendMessageW(hBrSlider, TBM_GETPOS, 0, 0);
+            int lo = brCtl.effective_min(), hi = brCtl.effective_max();
+            int bps = d * 100;
+            if (bps < lo) bps = lo;
+            if (bps > hi) bps = hi;
+            g_audio.manualBitrate.store(bps);
+            g_audio.bitrateAuto.store(false);
+            apply_audio_live();
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_FEC_SLIDER && hFecSlider) {
+            int v = (int)SendMessageW(hFecSlider, TBM_GETPOS, 0, 0);
+            if (v < 0) v = 0; if (v > 40) v = 40;
+            g_audio.fecLoss.store(v);
+            apply_audio_live();
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_JITTER_SLIDER && hJitSlider) {
+            int v = (int)SendMessageW(hJitSlider, TBM_GETPOS, 0, 0);
+            if (v < 20) v = 20; if (v > 200) v = 200;
+            g_audio.jitterMs.store(v);
+            g_audio.jitterAuto.store(false);
+            apply_audio_live();
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_NS_SLIDER && hNsSlider) {
+            int v = (int)SendMessageW(hNsSlider, TBM_GETPOS, 0, 0);
+            if (v < 0) v = 0; if (v > 100) v = 100;
+            g_audio.nsStrength.store(v);
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_VAD_SLIDER && hVadSlider) {
+            int v = (int)SendMessageW(hVadSlider, TBM_GETPOS, 0, 0);
+            if (v < 0) v = 0; if (v > 100) v = 100;
+            g_audio.vadThreshold.store(v / 100.0);
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_VAD_HANG_SLIDER && hVadHangSlider) {
+            int v = (int)SendMessageW(hVadHangSlider, TBM_GETPOS, 0, 0);
+            if (v < 0) v = 0; if (v > 1000) v = 1000;
+            g_audio.vadHangoverMs.store(v);
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_AGC_SLIDER && hAgcSlider) {
+            int v = (int)SendMessageW(hAgcSlider, TBM_GETPOS, 0, 0);
+            if (v < 500) v = 500; if (v > 20000) v = 20000;
+            g_audio.agcTargetRms.store(v);
+            sync_settings_ui();
+            return;
+        }
+    }
+    void on_setting_edit(int id) {
+        if (id == IDC_BITRATE_EDIT) {
+            if (!hBrEdit) return;
+            std::wstring t = wtrim(get_window_text(hBrEdit));
+            wchar_t* ep = nullptr;
+            double k = wcstod(t.c_str(), &ep);
+            if (ep == t.c_str() || *ep != 0 || !(k >= 6.0 && k <= 48.0)) { sync_settings_ui(); return; }
+            int bps = (int)std::lround(k * 1000.0);
+            {
+                std::lock_guard<std::mutex> lk(audioMu);
+                bps = brCtl.clamp_bps(bps);
+            }
+            g_audio.manualBitrate.store(bps);
+            g_audio.bitrateAuto.store(false);
+            apply_audio_live();
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_BR_MIN_EDIT || id == IDC_BR_MAX_EDIT) {
+            int mn = parse_int_edit(hBrMinEdit, 0, 48, g_audio.bitrateMin.load());
+            int mx = parse_int_edit(hBrMaxEdit, 0, 48, g_audio.bitrateMax.load());
+            if (mn > mx) { if (id == IDC_BR_MIN_EDIT) mn = mx; else mx = mn; }
+            g_audio.bitrateMin.store(mn);
+            g_audio.bitrateMax.store(mx);
+            apply_audio_live();
+            // 当前手动值也夹进新范围
+            {
+                std::lock_guard<std::mutex> lk(audioMu);
+                int clamped = brCtl.clamp_bps(g_audio.manualBitrate.load());
+                g_audio.manualBitrate.store(clamped);
+            }
+            sync_settings_ui();
+            return;
+        }
+        if (id == IDC_FEC_EDIT) {
+            g_audio.fecLoss.store(parse_int_edit(hFecEdit, 0, 40, g_audio.fecLoss.load()));
+            apply_audio_live(); sync_settings_ui(); return;
+        }
+        if (id == IDC_JITTER_EDIT) {
+            g_audio.jitterMs.store(parse_int_edit(hJitEdit, 20, 200, g_audio.jitterMs.load()));
+            g_audio.jitterAuto.store(false);
+            apply_audio_live(); sync_settings_ui(); return;
+        }
+        if (id == IDC_JIT_MIN_EDIT || id == IDC_JIT_MAX_EDIT) {
+            int mn = parse_int_edit(hJitMinEdit, JITTER_LO_LIMIT, JITTER_HI_LIMIT, g_audio.jitterMin.load());
+            int mx = parse_int_edit(hJitMaxEdit, JITTER_LO_LIMIT, JITTER_HI_LIMIT, g_audio.jitterMax.load());
+            if (mn > mx) { if (id == IDC_JIT_MIN_EDIT) mn = mx; else mx = mn; }
+            g_audio.jitterMin.store(mn);
+            g_audio.jitterMax.store(mx);
+            apply_audio_live(); sync_settings_ui(); return;
+        }
+        if (id == IDC_NS_EDIT) {
+            g_audio.nsStrength.store(parse_int_edit(hNsEdit, 0, 100, g_audio.nsStrength.load()));
+            sync_settings_ui(); return;
+        }
+        if (id == IDC_VAD_EDIT) {
+            double v = parse_double_edit(hVadEdit, 0.0, 1.0, g_audio.vadThreshold.load());
+            g_audio.vadThreshold.store(v);
+            sync_settings_ui(); return;
+        }
+        if (id == IDC_VAD_HANG_EDIT) {
+            g_audio.vadHangoverMs.store(parse_int_edit(hVadHangEdit, 0, 1000, g_audio.vadHangoverMs.load()));
+            sync_settings_ui(); return;
+        }
+        if (id == IDC_AGC_EDIT) {
+            g_audio.agcTargetRms.store(parse_int_edit(hAgcEdit, 500, 20000, g_audio.agcTargetRms.load()));
+            sync_settings_ui(); return;
+        }
+    }
+    void open_settings_modal() {
+        if (hBrSlider && IsWindow(hBrSlider)) { SetForegroundWindow(GetParent(hBrSlider)); return; }
+        static bool cls_reg = false;
+        if (!cls_reg) {
+            WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = SettingsWndProc; wc.hInstance = hInst;
+            wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+            wc.lpszClassName = L"LightChatroomSettingsWnd"; RegisterClassExW(&wc); cls_reg = true;
+        }
+        const int CW = 640, CH = 674;
+        RECT rc = {0, 0, sc(CW), sc(CH)};
+        AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
+        int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        int wy = (sh - (rc.bottom - rc.top)) / 2; if (wy < 0) wy = 0;
+        HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LightChatroomSettingsWnd", L"设置",
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | (g_skin.enabled ? WS_CLIPCHILDREN : 0),
+            (sw - (rc.right - rc.left)) / 2, wy, rc.right - rc.left, rc.bottom - rc.top, hwnd, nullptr, hInst, this);
+        if (!dlg) return;
+        skin_dark_titlebar(dlg);
+        auto mkc = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w2, int h2, int id, DWORD ex, HFONT fnt = nullptr) -> HWND {
+            HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, sc(x), sc(y), sc(w2), sc(h2), dlg, (HMENU)(INT_PTR)id, hInst, nullptr);
+            if (c) SendMessageW(c, WM_SETFONT, (WPARAM)(fnt ? fnt : hFont), TRUE);
+            return c;
+        };
+        HFONT small = hFontSmall ? hFontSmall : hFont;
+        auto label = [&](const wchar_t* t, int x, int y, int w2, int h2, int id = 0, bool smallF = false) -> HWND {
+            return mkc(L"STATIC", t, SS_LEFT | SS_NOPREFIX, x, y, w2, h2, id, 0, smallF ? small : hFont);
+        };
+        auto toggle = [&](int id, int x, int y, int w2) -> HWND {
+            HWND b = mkc(L"BUTTON", L"", WS_TABSTOP | skin_btn_style(BS_PUSHBUTTON), x, y, w2, 28, id, 0, small);
+            skin_track_button(b);
+            return b;
+        };
+        auto slider = [&](int id, int x, int y, int w2, int lo, int hi, int line, int page) -> HWND {
+            HWND s = mkc(TRACKBAR_CLASSW, L"", WS_TABSTOP | TBS_HORZ | TBS_NOTICKS, x, y, w2, 28, id, 0);
+            SendMessageW(s, TBM_SETRANGE, TRUE, MAKELPARAM(lo, hi));
+            SendMessageW(s, TBM_SETLINESIZE, 0, line);
+            SendMessageW(s, TBM_SETPAGESIZE, 0, page);
+            return s;
+        };
+        auto edit = [&](int id, int x, int y, int w2) -> HWND {
+            HWND e = mkc(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | ES_CENTER, x, y, w2, 24, id, WS_EX_CLIENTEDGE, small);
+            SetWindowSubclass(e, NumberEditSubProc, 1, 0);
+            return e;
+        };
+
+        label(L"通话质量（按需开启；每项注明作用与代价）", 16, 10, 600, 18, 0, true);
+        // NACK
+        hOptNack = toggle(IDC_OPT_NACK, 16, 34, 170);
+        label(L"NACK 重传：丢帧自动补发，卡顿减少；\n代价：延迟增加约一个往返、弱网多耗流量。", 204, 30, 410, 40, 0, true);
+        // AEC
+        hOptAec = toggle(IDC_OPT_AEC, 16, 78, 170);
+        label(L"AEC 回声消除：外放时消除回声；\n代价：多耗 CPU、双讲时可能压人声，戴耳机不用开。", 204, 74, 410, 40, 0, true);
+        // Highpass
+        hOptHp = toggle(IDC_OPT_HIGHPASS, 16, 122, 170);
+        label(L"播放端 80Hz 高通：压电竞耳机低频底噪；代价：声音稍薄。", 204, 126, 410, 20, 0, true);
+        // Bitrate
+        hBrAutoBtn = toggle(IDC_BITRATE_AUTO, 16, 166, 126);
+        label(L"范围", 150, 172, 32, 18, 0, true);
+        hBrMinEdit = edit(IDC_BR_MIN_EDIT, 184, 168, 42);
+        label(L"~", 230, 172, 14, 18, 0, true);
+        hBrMaxEdit = edit(IDC_BR_MAX_EDIT, 246, 168, 42);
+        label(L"kbps", 292, 172, 34, 18, 0, true);
+        label(L"手动", 330, 172, 32, 18, 0, true);
+        hBrSlider = slider(IDC_BITRATE_SLIDER, 364, 164, 138, 60, 480, 5, 10);
+        hBrEdit = edit(IDC_BITRATE_EDIT, 508, 168, 50);
+        label(L"kbps", 562, 172, 34, 18, 0, true);
+        label(L"码率：自动时在设定范围内按丢包连续调节（默认 0~48 kbps，约 20 起步；下限 0 实际最低 6）；\n拖动滑块或输入数值即改手动固定码率。拉高音质更好，代价是占带宽、弱网更卡。", 16, 198, 600, 38, IDC_CUR_BITRATE_LBL, true);
+        // FEC
+        label(L"FEC 期望丢包率", 16, 264, 110, 18, 0, true);
+        hFecSlider = slider(IDC_FEC_SLIDER, 130, 258, 300, 0, 40, 1, 5);
+        hFecEdit = edit(IDC_FEC_EDIT, 442, 262, 46);
+        label(L"%", 492, 264, 18, 18, 0, true);
+        label(L"拉高抗丢包强；代价：同码率下语音可用带宽减少（默认 15%）。", 16, 288, 600, 18, 0, true);
+        // Jitter(自动与码率一致: 在设定上下限内自适应; 手动固定 20~200ms)
+        hJitAuto = toggle(IDC_OPT_JITTER_AUTO, 16, 312, 126);
+        label(L"范围", 150, 316, 32, 18, 0, true);
+        hJitMinEdit = edit(IDC_JIT_MIN_EDIT, 184, 312, 42);
+        label(L"~", 230, 316, 14, 18, 0, true);
+        hJitMaxEdit = edit(IDC_JIT_MAX_EDIT, 246, 312, 42);
+        label(L"ms", 292, 316, 24, 18, 0, true);
+        label(L"手动", 330, 316, 32, 18, 0, true);
+        hJitSlider = slider(IDC_JITTER_SLIDER, 364, 308, 138, 20, 200, 5, 20);
+        hJitEdit = edit(IDC_JITTER_EDIT, 508, 312, 46);
+        label(L"ms", 560, 316, 24, 18, 0, true);
+        label(L"抖动缓冲：自动时在设定范围内按实测抖动调节（默认 40~80ms，上下限均 20~200）；\n拖滑块或输入数值即改手动固定值（20~200ms）。拉大抗卡顿，代价是延迟变大。", 16, 340, 600, 36, 0, true);
+        // NS
+        hOptNs = toggle(IDC_OPT_NS, 16, 396, 140);
+        hNsSlider = slider(IDC_NS_SLIDER, 166, 392, 280, 0, 100, 5, 10);
+        hNsEdit = edit(IDC_NS_EDIT, 456, 396, 46);
+        label(L"强度%", 506, 398, 48, 18, 0, true);
+        label(L"降噪：频谱门压低环境底噪；代价：多耗 CPU、强度过高可能吞字。", 16, 424, 600, 18, 0, true);
+        // VAD
+        label(L"VAD 阈值", 16, 460, 64, 18, 0, true);
+        hVadSlider = slider(IDC_VAD_SLIDER, 84, 454, 146, 0, 100, 2, 10);
+        hVadEdit = edit(IDC_VAD_EDIT, 236, 458, 46);
+        label(L"尾音", 292, 460, 34, 18, 0, true);
+        hVadHangSlider = slider(IDC_VAD_HANG_SLIDER, 330, 454, 168, 0, 1000, 10, 100);
+        hVadHangEdit = edit(IDC_VAD_HANG_EDIT, 504, 458, 48);
+        label(L"ms", 556, 460, 22, 18, 0, true);
+        label(L"VAD：阈值越高越灵敏（更不容易吞字、也更耗流量）；尾音延长句尾发帧；代价：多耗流量。", 16, 486, 600, 18, 0, true);
+        // AGC
+        hOptAgc = toggle(IDC_OPT_AGC, 16, 528, 120);
+        hAgcSlider = slider(IDC_AGC_SLIDER, 146, 524, 300, 500, 20000, 100, 1000);
+        hAgcEdit = edit(IDC_AGC_EDIT, 456, 528, 56);
+        label(L"目标 RMS", 518, 530, 62, 18, 0, true);
+        label(L"AGC：自动把音量拉到目标 RMS；代价：多耗 CPU、环境噪声也会被放大。", 16, 556, 600, 18, 0, true);
+        // 按钮
+        HWND cb = mkc(L"BUTTON", L"关闭", WS_TABSTOP | skin_btn_style(BS_DEFPUSHBUTTON), 512, 616, 104, 32, IDOK, 0);
+        skin_track_button(cb);
+        sync_settings_ui();
+        EnableWindow(hwnd, FALSE);
+        ShowWindow(dlg, SW_SHOW); UpdateWindow(dlg);
+        MSG m;
+        while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+            if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) { DestroyWindow(dlg); continue; }
+            TranslateMessage(&m); DispatchMessageW(&m);
+        }
+        EnableWindow(hwnd, TRUE); SetForegroundWindow(hwnd);
+        save_audio_prefs();
     }
 
     // ---------- 在线更新 ----------
@@ -2036,7 +3279,7 @@ public:
             ", \"room_password\": " + json_quote(narrow(joinRoomPwd));
         if (!createPwd.empty()) join += ", \"create_password\": " + json_quote(narrow(createPwd));
         if (!joinTok.empty()) join += ", \"owner_token\": " + json_quote(narrow(joinTok));
-        join += ", \"cap\": {\"bin\": true, \"opus\": true}}";
+        join += ", \"cap\": {\"bin\": true, \"opus\": true, \"nack\": true}}";
         return join;
     }
     void enqueue(const std::string& s) {
@@ -2247,35 +3490,149 @@ public:
         if (!ptr) ptr = std::make_unique<SpeakerRing>();
         ptr->push_frame(samples, count, seq);
     }
+    OpusDecoder* decoder_locked(int from) {
+        auto it = opusDecs.find(from);
+        if (it != opusDecs.end()) return it->second;
+        int err = 0;
+        OpusDecoder* dec = opus_decoder_create(SR, 1, &err);
+        if (!dec || err != OPUS_OK) return nullptr;
+        opusDecs[from] = dec;
+        return dec;
+    }
+    // 解码一个 Opus 包(pkt==nullptr 时用 Opus PLC 生成丢帧补偿) 并压入播放/抖动缓冲
+    void decode_and_push_locked(int from, int seq, const uint8_t* pkt, int plen, bool fec) {
+        OpusDecoder* dec = decoder_locked(from);
+        if (!dec) return;
+        auto& ringPtr = speakerBufs[from];
+        if (!ringPtr) ringPtr = std::make_unique<SpeakerRing>();
+        int16_t pcm[CAP_FRAME];
+        int got;
+        if (pkt) got = opus_decode(dec, pkt, plen, pcm, CAP_FRAME, fec ? 1 : 0);
+        else got = opus_decode(dec, nullptr, 0, pcm, CAP_FRAME, 0);
+        if (got > 0) ringPtr->push_frame(pcm, (size_t)got, seq);
+    }
+    // NACK 重排缓冲释放: 连续到达的包按顺序解码; 缺口等待 NACK_HOLD_MS, 超时后用 PLC 补 1~3 帧或跳到下一帧
+    void drain_nack_streams_locked(long long now) {
+        for (auto& kv : nackStreams) {
+            NackStream& st = kv.second;
+            if (!st.hasExpected || st.frames.empty()) continue;
+            for (int guard = 0; guard < 128; ++guard) {
+                auto it = st.frames.find(st.expected);
+                if (it != st.frames.end()) {
+                    std::vector<uint8_t> pkt = std::move(it->second);
+                    st.frames.erase(it);
+                    decode_and_push_locked(kv.first, (int)st.expected, pkt.data(), (int)pkt.size(), false);
+                    st.expected = (uint16_t)(st.expected + 1);
+                    st.waitSince = 0;
+                    continue;
+                }
+                if (st.frames.empty()) break;
+                if (!st.waitSince) { st.waitSince = now; break; }
+                if (now - st.waitSince < NACK_HOLD_MS) break;
+                // 超时: 找到最近的前向可用帧
+                int nextDelta = 9999;
+                for (auto& f : st.frames) {
+                    int d = (f.first - st.expected) & 0xFFFF;
+                    if (d > 0 && d < nextDelta) nextDelta = d;
+                }
+                if (nextDelta <= 0 || nextDelta > 64) { st.frames.clear(); break; }
+                if (nextDelta <= 3) {
+                    for (int k = 0; k < nextDelta; ++k)
+                        decode_and_push_locked(kv.first, (int)((st.expected + k) & 0xFFFF), nullptr, 0, false);
+                }
+                st.expected = (uint16_t)((st.expected + nextDelta) & 0xFFFF);
+                st.waitSince = 0;
+                continue;
+            }
+        }
+    }
+    struct NackAsk { int from; std::vector<uint16_t> seqs; };
+    void send_nack_asks(const std::vector<NackAsk>& asks) {
+        for (const auto& a : asks) {
+            std::string j = "{\"type\":\"nack\",\"target\":" + std::to_string(a.from) + ",\"seqs\":[";
+            for (size_t i = 0; i < a.seqs.size(); ++i) {
+                if (i) j += ",";
+                j += std::to_string((int)a.seqs[i]);
+            }
+            j += "]}";
+            enqueue(j);
+        }
+    }
     void handle_binary_audio(const uint8_t* p, size_t n) {
         if (n < (size_t)BIN_S2C_HEAD + 1 || p[0] != BIN_MAGIC_OPUS) return;  // 只收 Opus 帧
         uint32_t u = ((uint32_t)p[1] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 8) | (uint32_t)p[4];
         int from = (int)u; // 用无符号移位组装, 避免有符号左移进符号位的 UB
         int seq = ((int)p[5] << 8) | (int)p[6];
         if (!in_voice.load()) return;
-        std::lock_guard<std::mutex> lk(audioMu);
-        auto& ringPtr = speakerBufs[from];
-        if (!ringPtr) ringPtr = std::make_unique<SpeakerRing>();
-        OpusDecoder* dec = nullptr;
-        auto it = opusDecs.find(from);
-        if (it != opusDecs.end()) dec = it->second;
-        else {
-            int err = 0;
-            dec = opus_decoder_create(SR, 1, &err);
-            if (!dec || err != OPUS_OK) return;
-            opusDecs[from] = dec;
-        }
-        const unsigned char* packet = p + BIN_S2C_HEAD;
+        const uint8_t* packet = p + BIN_S2C_HEAD;
         int plen = (int)(n - BIN_S2C_HEAD);
-        int16_t pcm[CAP_FRAME];
-        // 恰好丢了上一帧时, 用本帧携带的 FEC 数据重建它, 再解本帧
-        int gap = ringPtr->last_seq >= 0 ? ((seq - ringPtr->last_seq) & 0xFFFF) : 1;
-        if (gap == 2) {
-            int got = opus_decode(dec, packet, plen, pcm, CAP_FRAME, 1);
-            if (got > 0) ringPtr->push_frame(pcm, (size_t)got, (seq - 1) & 0xFFFF);
+        std::vector<NackAsk> asks;
+        {
+            std::lock_guard<std::mutex> lk(audioMu);
+            if (!in_voice.load()) return;
+            // 统计(用于自适应码率): 重复重传帧不计数
+            int prevStats = -1;
+            auto sit = rxLastStatsSeq.find(from);
+            if (sit != rxLastStatsSeq.end()) prevStats = sit->second;
+            if (prevStats >= 0) {
+                int sgap = (seq - prevStats) & 0xFFFF;
+                if (sgap != 0 && sgap < 0x8000) {   // 重传的旧包(序号倒退)不计入统计
+                    rxWindowRecv += 1;
+                    if (sgap >= 2 && sgap <= 8) rxWindowLost += sgap - 1;
+                    rxLastStatsSeq[from] = seq;
+                }
+            } else {
+                rxLastStatsSeq[from] = seq;
+                rxWindowRecv += 1;
+            }
+            bool useNack = g_audio.nack.load() && serverNack.load();
+            if (!useNack) {
+                auto& ringPtr = speakerBufs[from];
+                if (!ringPtr) ringPtr = std::make_unique<SpeakerRing>();
+                OpusDecoder* dec = decoder_locked(from);
+                if (!dec) return;
+                int16_t pcm[CAP_FRAME];
+                int gap = ringPtr->last_seq >= 0 ? ((seq - ringPtr->last_seq) & 0xFFFF) : 1;
+                if (gap == 2) {   // 恰好丢一帧: 用本帧 FEC 重建
+                    int got = opus_decode(dec, packet, plen, pcm, CAP_FRAME, 1);
+                    if (got > 0) ringPtr->push_frame(pcm, (size_t)got, (seq - 1) & 0xFFFF);
+                }
+                int got = opus_decode(dec, packet, plen, pcm, CAP_FRAME, 0);
+                if (got > 0) ringPtr->push_frame(pcm, (size_t)got, seq);
+            } else {
+                NackStream& st = nackStreams[from];
+                if (!st.hasExpected) { st.hasExpected = true; st.expected = (uint16_t)seq; st.waitSince = 0; }
+                int ahead = (seq - st.expected) & 0xFFFF;
+                if (ahead > NACK_MAX_GAP && st.frames.empty() && ahead < 0x8000) {
+                    // 大跳跃(新语音段/长时间停顿): 直接跳到新序号, 不对中间空洞请求重传
+                    st.expected = (uint16_t)seq;
+                    st.waitSince = 0;
+                }
+                if (!st.frames.count((uint16_t)seq))
+                    st.frames.emplace((uint16_t)seq, std::vector<uint8_t>(packet, packet + plen));
+                int gap = (seq - st.expected) & 0xFFFF;
+                if (gap > 0 && gap <= NACK_MAX_GAP) {
+                    long long now = now_ms();
+                    NackAsk ask; ask.from = from;
+                    for (int k = 0; k < gap && ask.seqs.size() < 8; ++k) {
+                        uint16_t miss = (uint16_t)((st.expected + k) & 0xFFFF);
+                        if (st.frames.count(miss)) continue;
+                        auto rit = st.lastReq.find(miss);
+                        if (rit == st.lastReq.end() || now - rit->second > 150) {
+                            ask.seqs.push_back(miss);
+                            st.lastReq[miss] = now;
+                        }
+                    }
+                    if (!ask.seqs.empty()) asks.push_back(std::move(ask));
+                    // 清理过旧的请求记录
+                    for (auto it2 = st.lastReq.begin(); it2 != st.lastReq.end();) {
+                        if (now - it2->second > 2000) it2 = st.lastReq.erase(it2); else ++it2;
+                    }
+                }
+                drain_nack_streams_locked(now_ms());
+            }
         }
-        int got = opus_decode(dec, packet, plen, pcm, CAP_FRAME, 0);
-        if (got > 0) ringPtr->push_frame(pcm, (size_t)got, seq);
+        if (!asks.empty()) send_nack_asks(asks);
     }
     void on_audio_msg(int speaker, const std::string& b64, int seq) {
         if (useOpus.load()) return;  // Opus 模式不收旧 PCM/JSON 帧(采样率不同)
@@ -2351,6 +3708,8 @@ public:
                 useBinary = bin;
                 bool opus = false; json_get_bool(raw, "opus", opus);
                 useOpus = opus;  // 旧服务端不回 opus 字段 => 语音不可用(同编码互通)
+                bool nackSup = false; json_get_bool(raw, "nack", nackSup);
+                serverNack = nackSup;
                 bool owner = false; json_get_bool(raw, "owner", owner);
                 std::string ownerTok; json_get_string(raw, "owner_token", ownerTok);
                 std::wstring saveTok;
@@ -2361,8 +3720,12 @@ public:
                     else if (!owner) curOwnerToken.clear();
                     saveTok = curOwnerToken;
                 }
-                save_config(joinServer, joinNick, joinRoom, joinPwd, joinRoomPwd,
-                            owner ? saveTok : L"", owner ? joinRoom : L"", micDevIndex, spkDevIndex);
+                // 配置改由 UI 线程保存(见 UiEvent::SAVE_CFG): 设备名/托盘偏好只由 UI 线程读写, 避免 ws 线程并发访问 wstring
+                {
+                    UiEvent* sv = new UiEvent(); sv->type = UiEvent::SAVE_CFG;
+                    sv->flag = owner; sv->s = joinRoomPwd; sv->s2 = owner ? saveTok : L"";
+                    post(sv);
+                }
                 if (!everJoined) {
                     everJoined = true;
                     UiEvent* e1 = new UiEvent(); e1->type = UiEvent::SHOW_CHAT; post(e1);
@@ -2375,6 +3738,9 @@ public:
                         for (auto& kv : speakerBufs) if (kv.second) kv.second->reset();
                         for (auto& kv : opusDecs) if (kv.second) opus_decoder_ctl(kv.second, OPUS_RESET_STATE);
                         speakerGain.clear();
+                        nackStreams.clear(); rxLastStatsSeq.clear();
+                        nsProc.reset(); agcProc.reset(); echoProc.reset(); hpOut.reset();
+                        vadHoldUntilMs = 0; vadActive = false;
                     }
                     txSeq.store(0);
                     post_status(L"已重新连接");
@@ -2416,7 +3782,13 @@ public:
                     newPwd = pendingRoomPwd; pendingRoomPwd.clear();
                     if (!newPwd.empty()) joinRoomPwd = newPwd;
                 }
-                if (!newPwd.empty()) save_config(joinServer, joinNick, joinRoom, joinPwd, newPwd, curOwnerToken, joinRoom, micDevIndex, spkDevIndex);
+                if (!newPwd.empty()) {
+                    std::wstring tok;
+                    { std::lock_guard<std::mutex> lk2(ownerMu); tok = curOwnerToken; }
+                    UiEvent* sv = new UiEvent(); sv->type = UiEvent::SAVE_CFG;
+                    sv->flag = true; sv->s = newPwd; sv->s2 = tok;
+                    post(sv);
+                }
                 UiEvent* ev = new UiEvent(); ev->type = UiEvent::NOTICE; ev->flag = true;
                 ev->s = L"房间密码已修改" + (content.empty() ? L"" : L"，" + widen(content)) + L"（新成员需使用新密码进入）";
                 post(ev);
@@ -2512,6 +3884,12 @@ public:
                 break;
             case UiEvent::OWNER_UI:
                 update_owner_ui();
+                break;
+            case UiEvent::SAVE_CFG:
+                // ws 线程请求保存配置(房间密码/房主凭据变化): 在 UI 线程带上最新设备/托盘偏好写入
+                save_config(joinServer, joinNick, joinRoom, joinPwd, ev->s,
+                            ev->flag ? ev->s2 : L"", ev->flag ? joinRoom : L"",
+                            micDevIndex, spkDevIndex, micDevName, spkDevName, closeToTray);
                 break;
             case UiEvent::NOTICE:
                 append_line(L"[系统] " + ev->s);
@@ -2624,6 +4002,12 @@ public:
             ks->dlg = h;
             return 0;
         }
+        if (g_skin.enabled) {
+            if (msg == WM_ERASEBKGND) { skin_fill_bg(h, (HDC)w); return 1; }
+            if (msg == WM_DRAWITEM) { skin_draw_button((const DRAWITEMSTRUCT*)l); return TRUE; }
+            LRESULT res;
+            if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORBTN) && skin_ctlcolor((HWND)l, msg, w, res)) return res;
+        }
         if (msg == WM_COMMAND && ks) {
             int id = LOWORD(w);
             if (id == IDOK) {
@@ -2658,16 +4042,19 @@ public:
         RECT rc = {0, 0, sc(340), sc(300)};
         AdjustWindowRectEx(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0);
         HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LightChatroomKickWnd", L"移出成员",
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | (g_skin.enabled ? WS_CLIPCHILDREN : 0),
             (GetSystemMetrics(SM_CXSCREEN) - (rc.right - rc.left)) / 2,
             (GetSystemMetrics(SM_CYSCREEN) - (rc.bottom - rc.top)) / 2,
             rc.right - rc.left, rc.bottom - rc.top, hwnd, nullptr, hInst, &ks);
         if (!dlg) return 0;
+        skin_dark_titlebar(dlg);
         HWND lbl = CreateWindowExW(0, L"STATIC", L"选择要移出房间的成员：", WS_CHILD | WS_VISIBLE, sc(16), sc(12), sc(300), sc(22), dlg, nullptr, hInst, nullptr);
         ks.list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
             sc(16), sc(40), sc(300), sc(186), dlg, (HMENU)(INT_PTR)1001, hInst, nullptr);
-        HWND okb = CreateWindowExW(0, L"BUTTON", L"移出", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, sc(154), sc(242), sc(80), sc(30), dlg, (HMENU)IDOK, hInst, nullptr);
-        HWND cb = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, sc(242), sc(242), sc(74), sc(30), dlg, (HMENU)IDCANCEL, hInst, nullptr);
+        HWND okb = CreateWindowExW(0, L"BUTTON", L"移出", WS_CHILD | WS_VISIBLE | WS_TABSTOP | skin_btn_style(BS_DEFPUSHBUTTON), sc(154), sc(242), sc(80), sc(30), dlg, (HMENU)IDOK, hInst, nullptr);
+        HWND cb = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | skin_btn_style(BS_PUSHBUTTON), sc(242), sc(242), sc(74), sc(30), dlg, (HMENU)IDCANCEL, hInst, nullptr);
+        skin_track_button(okb);
+        skin_track_button(cb);
         if (hFont) {
             SendMessageW(lbl, WM_SETFONT, (WPARAM)hFont, TRUE);
             SendMessageW(ks.list, WM_SETFONT, (WPARAM)hFont, TRUE);
@@ -2721,7 +4108,7 @@ public:
         leavingRoom = true;
         // 断开 WebSocket 并释放语音设备/缓冲; wsThread 在此 join 退出, 不残留后台线程
         shutdown_net_audio();
-        myId = 0; everJoined = false; reconnectAttempts = 0; useBinary = false; useOpus = false; txSeq.store(0);
+        myId = 0; everJoined = false; reconnectAttempts = 0; useBinary = false; useOpus = false; serverNack = false; txSeq.store(0);
         muted = false;
         // 主动释放队列/缓冲容量, 避免反复进出房间或语音后常驻内存升高
         { std::lock_guard<std::mutex> lk(sendMu); std::deque<OutMsg>().swap(sendQueue); }
@@ -2762,6 +4149,113 @@ public:
         trim_process_memory();
     }
 
+    // ---------- 托盘后台运行(1.7.3): 点×最小化到托盘, 语音/聊天连接保持 ----------
+    HICON app_icon() {
+        HICON ic = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+        return ic ? ic : LoadIconW(nullptr, IDI_APPLICATION);
+    }
+    void update_tray_tip() {
+        if (!trayAdded) return;
+        std::wstring tip = L"轻量多人聊天室";
+        if (in_voice.load() && joined.load()) tip += L" · 通话中";
+        else if (joined.load()) tip += L" · 在线";
+        else tip += L" · 未连接";
+        wcsncpy(nid.szTip, tip.c_str(), 127);
+        nid.szTip[127] = 0;
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+    void add_tray_icon() {
+        if (trayAdded || !hwnd) return;
+        ZeroMemory(&nid, sizeof(nid));
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAYICON;
+        nid.hIcon = app_icon();
+        wcsncpy(nid.szTip, L"轻量多人聊天室", 127);
+        if (Shell_NotifyIconW(NIM_ADD, &nid)) trayAdded = true;
+        update_tray_tip();
+    }
+    void remove_tray_icon() {
+        if (!trayAdded) return;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        trayAdded = false;
+    }
+    void hide_to_tray() {
+        if (hVolWnd && IsWindowVisible(hVolWnd)) ShowWindow(hVolWnd, SW_HIDE);
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    void restore_from_tray() {
+        ShowWindow(hwnd, SW_SHOW);
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+    void show_tray_menu() {
+        HMENU m = CreatePopupMenu();
+        if (!m) return;
+        AppendMenuW(m, MF_STRING, IDM_TRAY_RESTORE, L"打开主窗口");
+        AppendMenuW(m, MF_STRING | (closeToTray ? MF_CHECKED : 0), IDM_TRAY_CLOSE_TO_TRAY, L"关闭窗口时最小化到后台运行");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, IDM_TRAY_EXIT, L"退出程序");
+        POINT pt{};
+        GetCursorPos(&pt);
+        SetForegroundWindow(hwnd);
+        TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(m);
+    }
+    void on_tray_command(UINT id) {
+        if (id == IDM_TRAY_RESTORE) restore_from_tray();
+        else if (id == IDM_TRAY_CLOSE_TO_TRAY) { closeToTray = !closeToTray; save_device_prefs(); }
+        else if (id == IDM_TRAY_EXIT) { exiting = true; on_close(); }
+    }
+    // ---------- 音频端点增删监听(IMMNotificationClient, 1.7.3): 热插拔刷新下拉/语音中选中设备被拔自动切默认 ----------
+    struct DevNotify : IMMNotificationClient {
+        ClientApp* app = nullptr;
+        LONG refs = 1;
+        explicit DevNotify(ClientApp* a) : app(a) {}
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+            if (!ppv) return E_POINTER;
+            // 自带 GUID 常量, 避免链接 uuid 库(IID_IUnknown 等符号)
+            static const GUID iidUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+            static const GUID iidNotify = {0x7991eec9, 0x7e89, 0x4d85, {0x83, 0x90, 0x6c, 0x70, 0x3c, 0xec, 0x60, 0xc0}};
+            if (IsEqualIID(riid, iidUnknown) || IsEqualIID(riid, iidNotify)) { *ppv = this; AddRef(); return S_OK; }
+            *ppv = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+        ULONG STDMETHODCALLTYPE Release() override { LONG r = InterlockedDecrement(&refs); if (r == 0) delete this; return (ULONG)r; }
+        void ping() {
+            if (app && app->hwnd && IsWindow(app->hwnd)) PostMessageW(app->hwnd, WM_APP_DEVCHANGE, 0, 0);
+        }
+        HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { ping(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { ping(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { ping(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole, LPCWSTR) override {
+            if (flow == eCapture || flow == eRender) ping();
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+    };
+    void start_dev_notify() {
+        if (devNotify) return;
+        const CLSID clsidEnum = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+        const IID iidEnum = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+        IMMDeviceEnumerator* en = nullptr;
+        if (FAILED(CoCreateInstance(clsidEnum, nullptr, CLSCTX_ALL, iidEnum, (void**)&en)) || !en) return;
+        DevNotify* dn = new DevNotify(this);
+        if (FAILED(en->RegisterEndpointNotificationCallback(dn))) { dn->Release(); en->Release(); return; }
+        dn->AddRef();   // 额外持有一份, 注销后统一释放两次(兼容实现内部引用计数差异)
+        devNotify = dn; devEnum = en;
+    }
+    void stop_dev_notify() {
+        if (devEnum) {
+            if (devNotify) devEnum->UnregisterEndpointNotificationCallback(devNotify);
+            devEnum->Release(); devEnum = nullptr;
+        }
+        if (devNotify) { DevNotify* dn = devNotify; devNotify = nullptr; dn->Release(); dn->Release(); }
+    }
+
     void shutdown_net_audio() {
         wantConnected = false; running = false; joined = false;
         sendCv.notify_all();
@@ -2774,7 +4268,11 @@ public:
     }
     void on_close() {
         KillTimer(hwnd, TIMER_SILENT_UPDATE);
+        KillTimer(hwnd, TIMER_DEV_REFRESH);
+        KillTimer(hwnd, TIMER_STATUS_HINT);
         if (activeCancel) activeCancel->store(true); // 关窗时也中止后台下载, 避免残留 .new
+        remove_tray_icon();
+        stop_dev_notify();
         if (hVolWnd) { DestroyWindow(hVolWnd); hVolWnd = nullptr; }
         shutdown_net_audio();
         DestroyWindow(hwnd);
@@ -2788,14 +4286,24 @@ public:
             app->hwnd = h;
         } else app = (ClientApp*)GetWindowLongPtrW(h, GWLP_USERDATA);
         if (!app) return DefWindowProcW(h, msg, w, l);
+        if (g_skin.enabled) {
+            if (msg == WM_ERASEBKGND) { skin_fill_bg(h, (HDC)w); return 1; }
+            if (msg == WM_DRAWITEM) { skin_draw_button((const DRAWITEMSTRUCT*)l); return TRUE; }
+            LRESULT res;
+            if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORBTN) && skin_ctlcolor((HWND)l, msg, w, res)) return res;
+        }
         switch (msg) {
             case WM_COMMAND: {
                 int id = LOWORD(w);
                 int code = HIWORD(w);
-                // 设备下拉: 展开时刷新(支持热插拔), 选择变化时保存/语音中热切换
+                // 设备下拉: 展开时刷新(支持热插拔, 被拔设备提示并回退默认), 选择变化时保存/语音中热切换
                 if (id == IDC_CHAT_MIC || id == IDC_CHAT_SPK) {
-                    if (code == CBN_DROPDOWN) { app->refresh_device_lists(); return 0; }
+                    if (code == CBN_DROPDOWN) { app->on_device_dropdown(); return 0; }
                     if (code == CBN_SELCHANGE) { app->on_device_changed(id == IDC_CHAT_MIC); return 0; }
+                }
+                if (id == IDM_TRAY_RESTORE || id == IDM_TRAY_CLOSE_TO_TRAY || id == IDM_TRAY_EXIT) {
+                    app->on_tray_command((UINT)id);
+                    return 0;
                 }
                 switch (id) {
                     case IDC_BTN_JOIN: app->on_join_clicked(); return 0;
@@ -2809,6 +4317,7 @@ public:
                     case IDC_CHAT_ROOMPWD: app->on_room_pwd_clicked(); return 0;
                     case IDC_CHAT_KICK: app->on_kick_clicked(); return 0;
                     case IDC_CHAT_EXITROOM: app->on_exit_room_clicked(); return 0;
+                    case IDC_BTN_SETTINGS: app->open_settings_modal(); return 0;
                 }
                 return 0;
             }
@@ -2820,14 +4329,41 @@ public:
             case WM_TIMER:
                 if (w == TIMER_SILENT_UPDATE) { KillTimer(h, TIMER_SILENT_UPDATE); app->check_update(false); }
                 else if (w == TIMER_TRIM_WS) { KillTimer(h, TIMER_TRIM_WS); trim_process_memory(); }
+                else if (w == TIMER_DEV_REFRESH) { KillTimer(h, TIMER_DEV_REFRESH); app->on_devices_changed(); }
+                else if (w == TIMER_STATUS_HINT) { KillTimer(h, TIMER_STATUS_HINT); app->restore_status_after_hint(); }
                 return 0;
             case WM_APP_EVENT:
                 if (l) app->handle_event((UiEvent*)l);
                 return 0;
+            case WM_APP_BITRATE:
+                app->sync_bitrate_ui();   // 自适应码率变化 -> 设置窗口滑块/输入框同步
+                return 0;
+            case WM_APP_ACTIVATE:
+                app->restore_from_tray();
+                return 0;
+            case WM_APP_DEVCHANGE:
+                app->schedule_dev_refresh();
+                return 0;
+            case WM_DEVICECHANGE:
+                app->schedule_dev_refresh();   // 兜底: IMM 注册失败时仍能感知设备变化(与 IMM 合并防抖)
+                return TRUE;
+            case WM_TRAYICON: {
+                UINT ev = (UINT)l;
+                if (ev == WM_LBUTTONDBLCLK || ev == WM_LBUTTONUP) app->restore_from_tray();
+                else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) app->show_tray_menu();
+                return 0;
+            }
+            case WM_ENDSESSION:
+                if (w) { app->exiting = true; app->on_close(); }   // 系统注销/关机: 不走托盘拦截
+                return 0;
             case WM_CLOSE:
+                if (!app->exiting && app->closeToTray) { app->hide_to_tray(); return 0; }  // 点×: 最小化到托盘后台继续运行
+                app->exiting = true;
                 app->on_close();
                 return 0;
             case WM_DESTROY:
+                app->remove_tray_icon();
+                app->stop_dev_notify();
                 PostQuitMessage(0);
                 return 0;
         }
@@ -2836,6 +4372,19 @@ public:
 };
 
 ClientApp* ClientApp::g_self = nullptr;
+
+// 通知同一会话里已有的客户端窗口恢复/置前(按窗口类枚举, 避免 FindWindow 只命中 Z 序第一个窗口).
+static BOOL CALLBACK activate_existing_proc(HWND h, LPARAM lp) {
+    wchar_t cls[64] = L"";
+    if (GetClassNameW(h, cls, 64) > 0 && wcscmp(cls, L"LightChatroomNativeWnd") == 0) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid) AllowSetForegroundWindow(pid);
+        PostMessageW(h, WM_APP_ACTIVATE, 0, 0);
+        if (lp) *(int*)lp += 1;
+    }
+    return TRUE;
+}
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     int argc = 0;
@@ -2849,6 +4398,25 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             }
         }
         LocalFree(argv);
+    }
+    // 单实例: 同一登录会话只允许一个客户端; 再次启动时激活已有窗口(托盘隐藏则恢复显示)后退出.
+    // 更新辅助进程 --apply-update 在上面已提前返回, 不受此限制.
+    bool allowMulti = false;
+    { wchar_t b[8] = L""; if (GetEnvironmentVariableW(L"LIGHTCHAT_ALLOW_MULTI", b, 8) && b[0] == L'1') allowMulti = true; }
+    HANDLE singleton = nullptr;
+    if (!allowMulti) {
+        singleton = CreateMutexW(nullptr, TRUE, SINGLETON_MUTEX);
+        if (singleton && GetLastError() == ERROR_ALREADY_EXISTS) {
+            int activated = 0;
+            for (int i = 0; i < 30; ++i) {
+                activated = 0;
+                EnumWindows(activate_existing_proc, (LPARAM)&activated);
+                if (activated > 0) break;
+                Sleep(50);
+            }
+            CloseHandle(singleton);
+            return 0;
+        }
     }
     SetProcessDPIAware();
     INITCOMMONCONTROLSEX icc{}; icc.dwSize = sizeof(icc); icc.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES;

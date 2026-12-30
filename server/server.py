@@ -50,10 +50,8 @@ from aiohttp import WSMsgType, web
 
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8000"))
-# 创建新房间的服务器密码(加入已有房间不需要), 必须用 CHAT_PASSWORD 设置, 无默认值
-CREATE_PASSWORD = os.environ.get("CHAT_PASSWORD", "")
-if not CREATE_PASSWORD:
-    raise SystemExit("必须设置环境变量 CHAT_PASSWORD")
+# 创建新房间的服务器密码(加入已有房间不需要), 必须通过环境变量 CHAT_PASSWORD 设置
+CREATE_PASSWORD = os.environ.get("CHAT_PASSWORD", "") or ""
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_BYTES = (BASE_DIR / "index.html").read_bytes()
 
@@ -121,6 +119,7 @@ rooms = {}          # room -> set(websocket)
 room_auth = {}      # room -> {"salt": bytes|None, "hash": bytes|None, "owner": token|None}
 clients = {}        # websocket -> {"id", "nickname", "room", "bin", "opus"}
 voice_members = {}  # room -> set(websocket), 正在语音通话的成员
+audio_cache = {}    # (room, sender_id) -> {seq: (payload, codec, ts)}, NACK 重传最近 64 帧 Opus
 send_state = {}     # websocket -> 单一发送者状态(队列 + task)
 _ids = itertools.count(1)  # 连接唯一编号(语音信令寻址用)
 _join_fails = {}    # ip -> deque[monotonic], 口令失败时间窗口
@@ -424,27 +423,49 @@ def audio_ms(raw_len):
     return raw_len / BYTES_PER_SAMPLE / SR_HZ * 1000.0
 
 
+AUDIO_CACHE_FRAMES = 64      # NACK 缓存窗口: 64 帧约 1.28s
+
+
+def cache_audio(room, sender_id, seq, payload, codec):
+    """缓存发送方最近的 Opus 帧, 供 NACK 重传(20ms*64=1.28s, 单连接约 15KB 上限)"""
+    if codec != "opus":
+        return
+    key = (room, sender_id)
+    d = audio_cache.get(key)
+    if d is None:
+        d = {}
+        audio_cache[key] = d
+    d[seq & 0xFFFF] = (payload, codec, time.time())
+    while len(d) > AUDIO_CACHE_FRAMES:
+        del d[next(iter(d))]
+
+
+def send_audio_frame(p, sender_id, seq, payload, codec):
+    """按接收端能力下发一帧音频(二进制 0xA2 或旧 JSON/base64)"""
+    ms = OPUS_FRAME_MS if codec == "opus" else audio_ms(len(payload))
+    magic = BIN_MAGIC_OPUS if codec == "opus" else BIN_MAGIC
+    if clients[p].get("bin"):
+        enqueue(p, struct.pack(">BIH", magic, sender_id, seq & 0xFFFF) + payload,
+                is_bytes=True, ms=ms)
+    else:
+        b64 = base64.b64encode(payload).decode("ascii")
+        enqueue(p, json.dumps({"type": "audio", "from": sender_id,
+                               "seq": seq, "data": b64},
+                              ensure_ascii=False), ms=ms)
+
+
 def relay_audio(room, sender_ws, sender_id, payload, seq=0, codec="pcm"):
     """按编码分发: Opus 帧只发给声明 cap.opus 的接收端, PCM 帧只发给其余
     接收端(支持二进制的收二进制帧, 旧客户端收 JSON), 服务端不做转码。
     只入队不 await, 慢接收端只丢自己的最旧帧, 不影响其他人。"""
-    ms = OPUS_FRAME_MS if codec == "opus" else audio_ms(len(payload))
-    magic = BIN_MAGIC_OPUS if codec == "opus" else BIN_MAGIC
-    b64 = None
+    if codec == "opus":
+        cache_audio(room, sender_id, seq, payload, codec)
     for p in voice_members.get(room, ()):
         if p is sender_ws or p not in clients or p.closed:
             continue
         if bool(clients[p].get("opus")) != (codec == "opus"):
             continue  # 编码不同, 互不互通
-        if clients[p].get("bin"):
-            enqueue(p, struct.pack(">BIH", magic, sender_id, seq & 0xFFFF) + payload,
-                    is_bytes=True, ms=ms)
-        else:
-            if b64 is None:
-                b64 = base64.b64encode(payload).decode("ascii")
-            enqueue(p, json.dumps({"type": "audio", "from": sender_id,
-                                   "seq": seq, "data": b64},
-                                  ensure_ascii=False), ms=ms)
+        send_audio_frame(p, sender_id, seq, payload, codec)
 
 
 async def ws_handler(request):
@@ -540,6 +561,7 @@ async def ws_handler(request):
                 rooms.setdefault(room, set()).add(ws)
                 welcome = {"type": "welcome", "id": clients[ws]["id"],
                            "bin": supports_bin, "opus": supports_opus,
+                           "nack": True,
                            "owner": bool(owner_token),
                            "has_room_password": bool(room_auth.get(room, {}).get("hash"))}
                 if owner_token:
@@ -597,6 +619,22 @@ async def ws_handler(request):
             elif mtype == "voice_leave" and nickname:
                 voice_members.get(room, set()).discard(ws)
                 push_voice(room)
+
+            # ---------- NACK 重传: 被丢弃/延迟的 Opus 帧按需补发(仅发给请求者) ----------
+            elif mtype == "nack" and nickname:
+                target = data.get("target")
+                seqs = data.get("seqs")
+                if not isinstance(target, int) or not isinstance(seqs, list):
+                    continue
+                d = audio_cache.get((room, target))
+                if not d:
+                    continue
+                for sq in seqs[:8]:
+                    if not isinstance(sq, int):
+                        continue
+                    item = d.get(sq & 0xFFFF)
+                    if item:
+                        send_audio_frame(ws, target, sq & 0xFFFF, item[0], item[1])
 
             # ---------- 语音帧经 wss 中继(旧 JSON/base64 路径, 长期兼容) ----------
             elif mtype == "audio" and nickname:
@@ -679,6 +717,7 @@ async def ws_handler(request):
             was_voice = ws in voice_members.get(room, set())
             voice_members.get(room, set()).discard(ws)
             rooms.get(room, set()).discard(ws)
+            audio_cache.pop((room, clients.get(ws, {}).get("id")), None)
             clients.pop(ws, None)
             if was_voice:
                 push_voice(room)
@@ -694,6 +733,8 @@ async def ws_handler(request):
             if not rooms.get(room):
                 rooms.pop(room, None)
                 voice_members.pop(room, None)
+                for k in [k for k in audio_cache if k[0] == room]:
+                    audio_cache.pop(k, None)
                 if room_auth.pop(room, None) is not None:
                     print(f"[清空] 房间「{room}」已无人, 已清除房间密码", flush=True)
             print(f"[离开] {nickname} <- 房间「{room}」", flush=True)

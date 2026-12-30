@@ -649,6 +649,10 @@ static std::unordered_map<sock_t, std::unique_ptr<Conn>> g_conns;
 static std::unordered_map<std::string, std::unordered_set<Conn*>> g_rooms;
 static std::unordered_map<std::string, std::unordered_set<Conn*>> g_voice;
 static std::unordered_map<std::string, RoomAuth> g_room_auth;
+// NACK 重传缓存: room -> sender id -> 最近 64 帧 Opus(payload)
+struct CachedAudio { int seq; std::string payload; std::string codec; };
+static std::unordered_map<std::string, std::unordered_map<int, std::deque<CachedAudio>>> g_audio_cache;
+static const size_t AUDIO_CACHE_FRAMES = 64;
 static std::unordered_map<std::string, std::deque<double>> g_join_fails;
 static size_t g_joined_count = 0;
 static int g_next_id = 1;
@@ -955,31 +959,37 @@ static RoomAccess check_room_access(const std::string& room, const JVal& msg) {
 static double audio_ms_for(size_t raw_len) {
     return (double)raw_len / 2.0 / SR_HZ * 1000.0;
 }
-static void relay_audio(const std::string& room, Conn* sender, const std::string& payload,
-                        int seq, const std::string& codec) {
+static void send_audio_frame(Conn* p, int sender_id, int seq, const std::string& payload, const std::string& codec) {
     double ms = (codec == "opus") ? OPUS_FRAME_MS : audio_ms_for(payload.size());
     uint8_t magic = (codec == "opus") ? BIN_MAGIC_OPUS : BIN_MAGIC;
+    if (p->cap_bin) {
+        std::string frame(7 + payload.size(), '\0');
+        frame[0] = (char)magic;
+        uint32_t fid = (uint32_t)sender_id;
+        frame[1] = (char)(fid >> 24); frame[2] = (char)(fid >> 16); frame[3] = (char)(fid >> 8); frame[4] = (char)fid;
+        frame[5] = (char)((seq >> 8) & 0xff); frame[6] = (char)(seq & 0xff);
+        memcpy(&frame[7], payload.data(), payload.size());
+        ws_send_audio(p, true, ws_frame(0x2, frame), ms);
+    } else {
+        std::string b64 = b64_encode((const uint8_t*)payload.data(), payload.size());
+        std::string j = "{\"type\":\"audio\",\"from\":" + std::to_string(sender_id) +
+                        ",\"seq\":" + std::to_string(seq) + ",\"data\":\"" + b64 + "\"}";
+        ws_send_audio(p, false, ws_frame(0x1, j), ms);
+    }
+}
+static void relay_audio(const std::string& room, Conn* sender, const std::string& payload,
+                        int seq, const std::string& codec) {
+    if (codec == "opus") {
+        auto& dq = g_audio_cache[room][sender->id];
+        dq.push_back(CachedAudio{seq & 0xFFFF, payload, codec});
+        while (dq.size() > AUDIO_CACHE_FRAMES) dq.pop_front();
+    }
     auto vit = g_voice.find(room);
     if (vit == g_voice.end()) return;
-    std::string b64;
-    bool b64_ready = false;
     for (Conn* p : vit->second) {
         if (p == sender || !p->joined) continue;
         if (p->cap_opus != (codec == "opus")) continue;
-        if (p->cap_bin) {
-            std::string frame(7 + payload.size(), '\0');
-            frame[0] = (char)magic;
-            uint32_t fid = (uint32_t)sender->id;
-            frame[1] = (char)(fid >> 24); frame[2] = (char)(fid >> 16); frame[3] = (char)(fid >> 8); frame[4] = (char)fid;
-            frame[5] = (char)((seq >> 8) & 0xff); frame[6] = (char)(seq & 0xff);
-            memcpy(&frame[7], payload.data(), payload.size());
-            ws_send_audio(p, true, ws_frame(0x2, frame), ms);
-        } else {
-            if (!b64_ready) { b64 = b64_encode((const uint8_t*)payload.data(), payload.size()); b64_ready = true; }
-            std::string j = "{\"type\":\"audio\",\"from\":" + std::to_string(sender->id) +
-                            ",\"seq\":" + std::to_string(seq) + ",\"data\":\"" + b64 + "\"}";
-            ws_send_audio(p, false, ws_frame(0x1, j), ms);
-        }
+        send_audio_frame(p, sender->id, seq, payload, codec);
     }
 }
 
@@ -1026,6 +1036,7 @@ static void handle_join(Conn* c, const JVal& msg) {
     std::string welcome = "{\"type\":\"welcome\",\"id\":" + std::to_string(c->id) +
         ",\"bin\":" + (supports_bin ? "true" : "false") +
         ",\"opus\":" + (supports_opus ? "true" : "false") +
+        ",\"nack\":true" +
         ",\"owner\":" + (is_owner ? "true" : "false") +
         ",\"has_room_password\":" + (has_pw ? "true" : "false");
     if (is_owner) welcome += ",\"owner_token\":" + json_quote(owner_token);
@@ -1066,6 +1077,32 @@ static void handle_text_message(Conn* c, const std::string& text) {
         if (it != g_voice.end()) it->second.erase(c);
         c->in_voice = false;
         push_voice(c->room);
+    } else if (mtype == "nack") {
+        // 按请求补发缓存里的 Opus 帧(仅发给请求者, 不占限流桶)
+        const JVal* tv2 = msg.get("target");
+        const JVal* sv2 = msg.get("seqs");
+        if (!tv2 || !sv2 || sv2->type != JVal::ARR) return;
+        int target = -1;
+        if (tv2->type == JVal::NUM) target = (int)tv2->num;
+        else if (tv2->type == JVal::STR) target = atoi(tv2->str.c_str());
+        if (target < 0) return;
+        auto rit = g_audio_cache.find(c->room);
+        if (rit == g_audio_cache.end()) return;
+        auto dit = rit->second.find(target);
+        if (dit == rit->second.end()) return;
+        int sent = 0;
+        for (const JVal& sq : sv2->arr) {
+            if (sent >= 8) break;
+            if (sq.type != JVal::NUM) continue;
+            int want = ((int)sq.num) & 0xFFFF;
+            for (const CachedAudio& ca : dit->second) {
+                if (ca.seq == want) {
+                    send_audio_frame(c, target, ca.seq, ca.payload, ca.codec);
+                    sent++;
+                    break;
+                }
+            }
+        }
     } else if (mtype == "audio") {
         auto vit = g_voice.find(c->room);
         if (vit == g_voice.end() || !vit->second.count(c)) return;
@@ -1127,6 +1164,13 @@ static void handle_text_message(Conn* c, const std::string& text) {
             if (vit != g_voice.end()) {
                 was_voice = vit->second.erase(target) > 0;
                 if (vit->second.empty()) g_voice.erase(vit);
+            }
+            {
+                auto cit = g_audio_cache.find(c->room);
+                if (cit != g_audio_cache.end()) {
+                    cit->second.erase(target->id);
+                    if (cit->second.empty()) g_audio_cache.erase(cit);
+                }
             }
             if (rit != g_rooms.end()) rit->second.erase(target);
             if (g_joined_count > 0) g_joined_count--;
@@ -1688,6 +1732,13 @@ static void cleanup_conn(Conn* c) {
             rit->second.erase(c);
             if (rit->second.empty()) { g_rooms.erase(rit); room_now_empty = true; }
         }
+        {
+            auto cit = g_audio_cache.find(room);
+            if (cit != g_audio_cache.end()) {
+                cit->second.erase(c->id);
+                if (cit->second.empty() || room_now_empty) g_audio_cache.erase(cit);
+            }
+        }
         if (room_now_empty) {
             // 房间内所有人都离开了: 清除房间密码与房主凭据, 下次进入按新房间重新创建
             g_room_auth.erase(room);
@@ -1786,9 +1837,9 @@ int main(int argc, char** argv) {
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 #endif
-    // 创建新房间的服务器密码(加入已有房间不需要), 必须用 CHAT_PASSWORD 设置, 无默认值
+    // 创建新房间的服务器密码(加入已有房间不需要), 必须通过环境变量 CHAT_PASSWORD 设置
     g_password = get_env("CHAT_PASSWORD", "");
-    if (g_password.empty()) { fprintf(stderr, "必须设置环境变量 CHAT_PASSWORD\n"); return 1; }
+    if (g_password.empty()) { fprintf(stderr, "CHAT_PASSWORD not set\n"); return 1; }
     g_port = get_env_int("PORT", 8000);
     int maxc = get_env_int("MAX_CLIENTS", 300); if (maxc > 0) g_max_clients = (size_t)maxc;
     int maxr = get_env_int("MAX_ROOMS", 2000); if (maxr > 0) g_max_rooms = (size_t)maxr;

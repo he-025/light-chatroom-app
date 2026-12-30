@@ -1,19 +1,14 @@
-# 轻量聊天室服务端镜像：聊天/语音纯转发 + 网页版 + 在线更新文件
-FROM python:3.10-slim
+# 轻量聊天室 · 原生 C++ 服务端(多阶段构建, 运行镜像仅 ~80MB, 常驻内存约 2~4MB)
+FROM gcc:12-slim AS build
+WORKDIR /src
+COPY server_native.cpp .
+RUN g++ -std=c++17 -O2 -static -s server_native.cpp -o server_native
 
+FROM debian:bookworm-slim
 WORKDIR /app
-COPY server/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY server/server.py server/index.html ./
-# update/ 不进仓库: 构建时建空目录, 发版时用卷挂载或运行时放入 version.json + exe
-RUN mkdir -p update
-
-ENV PORT=8000
+COPY --from=build /src/server_native ./
+COPY index.html ./
+COPY update/ ./update/
 EXPOSE 8000
-
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
-
-# 必须提供 CHAT_PASSWORD 环境变量，否则服务端拒绝启动
-CMD ["python", "server.py"]
+ENV PORT=8000
+CMD ["./server_native"]
