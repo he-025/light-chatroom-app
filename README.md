@@ -74,7 +74,6 @@ client/     桌面客户端源码(C++20 + Win32)、构建脚本、配置示例
 server/     服务端: server.py(Python 版)、server_native.cpp(C++ 版)、index.html(网页端)
 installer/  Windows 离线安装向导源码(纯 C + Win32, 内嵌客户端)
 skins/      本地皮肤说明
-docs/       项目说明书
 tools/      发布与运维脚本
 ```
 
